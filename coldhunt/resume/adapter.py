@@ -23,7 +23,9 @@ from pathlib import Path
 REQUEST_DIR = "cv/coldhunt_requests"
 ALLOWED_TOOLS = [
     "Read", "Glob", "Grep",
-    "Write(cv/main_ch_*)", "Edit(cv/main_ch_*)",
+    # An Edit rule covers the Write tool too (a Write rule alone can create a
+    # file but not overwrite it, so a 2-page draft could never be trimmed).
+    "Edit(cv/main_ch_*)",
     "Bash(cd cv && pdflatex:*)", "Bash(pdflatex:*)",
     "Bash(python3 tools/verify_pdf.py cv/build/main_ch_:*)",
 ]

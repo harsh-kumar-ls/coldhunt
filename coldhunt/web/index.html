@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>coldhunt</title>
+<style>
+  :root { --ink:#18181b; --mute:#71717a; --line:#e4e4e7; --ok:#15803d; --warn:#a16207; --bad:#b91c1c; --bg:#fafafa; }
+  * { box-sizing: border-box; }
+  body { font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); margin: 0; padding: 24px 32px 60px; }
+  h1 { font-size: 20px; margin: 0; } h2 { font-size: 15px; margin: 28px 0 8px; }
+  .sub { color: var(--mute); margin: 2px 0 14px; }
+  .pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pill { background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid var(--line); }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; color: var(--mute); font-weight: 600; }
+  .muted { color: var(--mute); font-size: 12px; } .err { color: var(--bad); font-size: 12px; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); } b.score { font-weight: 700; }
+  button, a.btn { font: inherit; font-size: 12px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; color: var(--ink); text-decoration: none; margin-right: 4px; }
+  button.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
+  textarea, input { width: 100%; font: inherit; border: 1px solid var(--line); border-radius: 6px; padding: 6px; }
+  textarea { min-height: 170px; }
+  .mail { white-space: pre-wrap; background: #fafafa; border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin: 6px 0; max-width: 640px; }
+  #preview { position: fixed; inset: 4% 8%; background: #fff; border: 1px solid var(--line); box-shadow: 0 12px 40px rgba(0,0,0,.2); display: none; flex-direction: column; }
+  #preview iframe { flex: 1; border: 0; } #preview header { padding: 8px 12px; display: flex; justify-content: space-between; }
+</style>
+</head>
+<body>
+<h1>coldhunt</h1>
+<div class="sub">Approve, edit or reject emails; check each resume's ATS score. Nothing is sent without passing every check.</div>
+<div class="pills" id="counts"></div>
+<h2>Outbox</h2><div id="outbox" class="muted">Loading…</div>
+<h2>Contacts</h2>
+<table><thead><tr><th>Company / role</th><th>Contact</th><th>Tier</th><th>State</th><th>ATS</th><th>Resume</th></tr></thead><tbody id="contacts"></tbody></table>
+<h2>Qualified roles waiting for contacts</h2>
+<table><thead><tr><th>Fit</th><th>Role</th><th>Company</th><th>Where</th><th>State</th></tr></thead><tbody id="roles"></tbody></table>
+<h2>Activity</h2>
+<table><thead><tr><th>When (UTC)</th><th>Agent</th><th>Move</th><th>Detail</th></tr></thead><tbody id="events"></tbody></table>
+<div id="preview"><header><strong id="ptitle"></strong><button onclick="closePreview()">Close</button></header><iframe id="pframe" title="Resume"></iframe></div>
+<script>
+const KEY = 'coldhunt-token';
+(function takeToken() {
+  const m = /token=([A-Za-z0-9_-]{20,})/.exec(location.hash || '');
+  if (m) { sessionStorage.setItem(KEY, m[1]); history.replaceState(null, '', location.pathname); }
+})();
+function api(path, opts) {
+  const o = Object.assign({ headers: {} }, opts || {});
+  o.headers = Object.assign({ 'Authorization': 'Bearer ' + (sessionStorage.getItem(KEY) || '') }, o.headers);
+  o.credentials = 'omit'; o.cache = 'no-store';
+  return fetch(path, o);
+}
+function el(tag, text, cls) { const e = document.createElement(tag); if (text !== undefined && text !== null) e.textContent = text; if (cls) e.className = cls; return e; }
+function cell(tr, ...kids) { const td = el('td'); kids.forEach(k => td.append(k)); tr.append(td); return td; }
+async function act(id, action, body) {
+  const r = await api(`/api/outbox/${encodeURIComponent(id)}/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+  if (!r.ok) alert('That did not work (' + r.status + ').'); load();
+}
+let blobUrl = null;
+async function preview(cid, label) {
+  const r = await api('/api/resume/' + encodeURIComponent(cid) + '/pdf');
+  if (!r.ok) { alert('No PDF yet.'); return; }
+  if (blobUrl) URL.revokeObjectURL(blobUrl);
+  blobUrl = URL.createObjectURL(await r.blob());
+  document.getElementById('ptitle').textContent = label;
+  document.getElementById('pframe').src = blobUrl;
+  document.getElementById('preview').style.display = 'flex';
+}
+function closePreview() { document.getElementById('preview').style.display = 'none'; }
+function renderOutbox(items) {
+  const box = document.getElementById('outbox'); box.textContent = '';
+  if (!items.length) { box.append(el('div', 'Nothing waiting.', 'muted')); return; }
+  for (const i of items) {
+    const card = el('div'); card.style.margin = '0 0 16px';
+    card.append(el('div', `${i.status} · email ${i.step} · to ${i.first_name} <${i.to_email}> · from ${i.inbox}`, 'muted'));
+    if (i.error) card.append(el('div', i.error, 'err'));
+    const subj = el('input'); subj.value = i.subject;
+    const body = el('textarea'); body.value = i.body;
+    const mail = el('div', null, 'mail'); mail.append(el('strong', i.subject), el('div', '\n' + i.body));
+    card.append(mail);
+    const editor = el('div'); editor.style.display = 'none'; editor.append(subj, body);
+    card.append(editor);
+    const bar = el('div');
+    if (i.status === 'pending_review') { const b = el('button', 'Approve', 'primary'); b.onclick = () => act(i.id, 'approve'); bar.append(b); }
+    const e = el('button', 'Edit'); e.onclick = () => {
+      if (editor.style.display === 'none') { editor.style.display = 'block'; mail.style.display = 'none'; e.textContent = 'Save'; }
+      else act(i.id, 'edit', { subject: subj.value, body: body.value });
+    };
+    const r = el('button', 'Reject'); r.onclick = () => { if (confirm('Reject this email?')) act(i.id, 'reject'); };
+    bar.append(e, r); card.append(bar); box.append(card);
+  }
+}
+async function load() {
+  let d;
+  try {
+    const r = await api('/api/summary');
+    if (r.status === 401) throw new Error('Not signed in: open the link that `coldhunt dashboard` printed.');
+    d = await r.json();
+  } catch (err) { const o = document.getElementById('outbox'); o.textContent = ''; o.append(el('div', err.message, 'err')); return; }
+  const counts = document.getElementById('counts'); counts.textContent = '';
+  for (const [g, m] of Object.entries(d.counts)) for (const [k, n] of Object.entries(m)) counts.append(el('span', `${g} · ${k}: ${n}`, 'pill'));
+  renderOutbox(d.outbox);
+  const tb = document.getElementById('contacts'); tb.textContent = '';
+  for (const c of d.contacts) {
+    const tr = el('tr');
+    cell(tr, el('div', c.company), el('div', `${c.role} · fit ${c.fit_score}`, 'muted'));
+    cell(tr, el('div', `${c.first_name} ${c.last_name} (P${c.priority}${c.unlocked ? '' : ', locked'})`), el('div', `${c.title} · ${c.email}`, 'muted'));
+    cell(tr, el('span', c.tier));
+    const st = cell(tr, el('div', c.state + (c.angle ? ' · ' + c.angle : '')));
+    if (c.reply_kind) st.append(el('div', `${c.reply_kind}: ${c.reply_snippet || ''}`.slice(0, 140), 'muted'));
+    const s = c.ats_score || 0;
+    cell(tr, el('b', s ? String(s) : '–', 'score ' + (c.resume_state === 'NEEDS_REVIEW' ? 'bad' : s >= 80 ? 'ok' : s >= 60 ? 'warn' : 'bad')));
+    const rc = cell(tr);
+    if (c.has_pdf) { const b = el('button', 'Preview'); b.onclick = () => preview(c.id, `${c.company} · ${c.role}`); rc.append(b); }
+    if (c.drive_link) { const a = el('a', 'Drive', 'btn'); a.href = c.drive_link; a.target = '_blank'; a.rel = 'noopener noreferrer'; rc.append(a); }
+    rc.append(el('div', c.resume_state || 'pending', 'muted'));
+    tb.append(tr);
+  }
+  const rb = document.getElementById('roles'); rb.textContent = '';
+  for (const r of d.roles) { const tr = el('tr'); [String(r.fit_score), r.title, r.company + (r.domain ? ` (${r.domain})` : ''), (r.location || '?') + (r.remote ? ', remote' : ''), r.state].forEach(t => cell(tr, el('span', t))); rb.append(tr); }
+  const eb = document.getElementById('events'); eb.textContent = '';
+  for (const e of d.events) { const tr = el('tr'); [e.ts, e.agent, `${e.entity}: ${e.from_state || '∅'} → ${e.to_state}`].forEach(t => cell(tr, el('span', t))); cell(tr, el('span', e.detail || '', 'muted')); eb.append(tr); }
+}
+load();
+</script>
+</body>
+</html>

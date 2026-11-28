@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "coldhunt"
+version = "0.1.0"
+description = "Five agents that find funded, hiring startups, tailor an ATS-checked resume per role, and send short, human cold emails with follow-ups, all behind your approval."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [{ name = "Harsh Kumar" }]
+keywords = ["job-search", "cold-email", "ai-agents", "ats", "resume", "outreach", "claude"]
+dependencies = [
+    "pyyaml>=6.0",
+    "python-dotenv>=1.0",
+    "httpx>=0.27,<1",
+    "aiosqlite>=0.19",
+    "dnspython>=2.4",
+    "pydantic>=2.5,<3",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "pypdf>=4.0",
+    "keyring>=24",
+]
+
+[project.optional-dependencies]
+api = ["anthropic>=0.70"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[project.scripts]
+coldhunt = "coldhunt.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["coldhunt*"]
+
+[tool.setuptools.package-data]
+coldhunt = ["web/*", "defaults/*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

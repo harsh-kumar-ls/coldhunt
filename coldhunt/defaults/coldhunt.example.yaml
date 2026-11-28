@@ -1,0 +1,83 @@
+# coldhunt settings. This file holds personal details: keep it out of git
+# (the repo's .gitignore already does). Keys go in .env, not here.
+
+identity:
+  name: "Your Name"                 # shown as the sender name
+  first_name: "Your"                # the sign-off under every email
+  headline: "final-year student, product management intern at a B2B SaaS company"   # no contact details
+  timezone: "Asia/Kolkata"          # your send window is in this zone
+
+llm:
+  backend: auto                     # auto | claude_cli | api
+  model: claude-opus-5-5
+  effort: medium
+
+sending:
+  require_approval: true            # first emails wait for you (coldhunt outbox / dashboard)
+  window: {start: "09:30", end: "18:30", weekdays_only: true}
+  link_domains: ["drive.google.com"]
+  opt_out_line: ""                  # e.g. "If this isn't useful, just say so and I won't follow up."
+  max_per_run: 10
+
+# Every inbox you send from. tier1: your primary address (hard cap 20/day);
+# tier2: warmed-up secondary inboxes. Connect each: coldhunt connect <address>
+# (add --drive to the one that should hold the resume folder).
+inboxes:
+  - {address: "you@example.com", tier: tier1, daily_cap: 15}
+  # - {address: "you.outreach@example.com", tier: tier2, daily_cap: 25}
+
+target_roles: ["Associate Product Manager", "APM", "Product Manager Intern", "Product Analyst"]
+availability_note: ""               # e.g. "remote internship now, full-time from May 2027"
+profile_keywords: ["PRD", "user research", "SQL", "roadmap", "metrics", "AI", "APIs"]
+locations_ok: ["india", "remote", "bengaluru", "bangalore", "delhi", "gurugram", "noida", "mumbai", "hyderabad", "pune"]
+min_fit_score: 60
+tier1_min_score: 85
+scrape_every_hours: 6
+
+availability:
+  graduation: ""                    # YYYY-MM-DD; before it, the two rules below apply
+  internships_remote_only: true     # skip on-site/hybrid internships
+  fulltime_requires_late_start: true   # full-time only if the JD takes your graduating batch
+
+sources:
+  ats_boards: true
+  yc_sites: true
+  techcrunch_rss: true
+  inc42_rss: true
+  entrackr_rss: true
+  linkedin_posts: true
+  search_region: "India"
+
+contacts:
+  max_per_company: 2
+  send_to_risky: false
+  use_hunter: true
+  use_apollo: false
+
+resume:
+  adapter: claude_code              # or: command (any tool, see README)
+  workspace: ""                     # your resume project folder (must contain cv/)
+  claude_slash_command: "/tailor-cv"
+  ats_min_score: 80
+  max_retries: 2
+  master_profile_files: []          # your own profile files, relative to workspace: the only truth
+  forbid_patterns: ['\bc\.?g\.?p\.?a\b', '\bgpa\b']   # never allowed on the resume
+
+drive:
+  enabled: true
+  folder_name: "coldhunt resumes"
+  share_anyone_with_link: true
+
+writer:
+  examples_file: "email_examples.md"
+  min_words: 50
+  max_words: 90
+  require_examples: true
+
+followup:
+  fu1_day: 3
+  fu2_day: 7
+  pivot_day: 10
+  ooo_pause_days: 7
+  auto_send_tier1: false
+  auto_send_tier2: true

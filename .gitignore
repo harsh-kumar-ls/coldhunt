@@ -1,0 +1,19 @@
+# Personal: settings, keys, prompts with your own emails, the database and tokens
+coldhunt.yaml
+.env
+.env.*
+prompts/
+data/
+*.db
+*.db-*
+
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.pytest_cache/
+.DS_Store

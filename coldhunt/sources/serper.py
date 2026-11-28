@@ -1,0 +1,48 @@
+"""Google search through Serper, with a
+per-run query budget so a run can't burn the free tier."""
+
+from __future__ import annotations
+
+import logging
+
+logger = logging.getLogger("coldhunt.serper")
+
+
+class SerperBudget:
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.used = 0
+
+    def take(self) -> bool:
+        if self.used >= self.limit:
+            return False
+        self.used += 1
+        return True
+
+
+async def search(query: str, api_key: str, budget: SerperBudget, *, num: int = 10,
+                 tbs: str = "") -> list[dict]:
+    """Organic results as [{title, link, snippet, date}]. [] without a key,
+    out of budget, or on any error."""
+    if not api_key or not budget.take():
+        return []
+    import httpx
+    payload = {"q": query, "num": max(1, min(num, 10))}
+    if tbs:
+        payload["tbs"] = tbs          # e.g. "qdr:m" = past month
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            r = await client.post("https://google.serper.dev/search",
+                                  headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
+                                  json=payload)
+            r.raise_for_status()
+            data = r.json()
+    except Exception as e:
+        logger.warning(f"Serper search failed: {type(e).__name__}")
+        return []
+    out = []
+    for item in data.get("organic") or []:
+        if item.get("link"):
+            out.append({"title": item.get("title") or "", "link": item["link"],
+                        "snippet": item.get("snippet") or "", "date": item.get("date") or ""})
+    return out

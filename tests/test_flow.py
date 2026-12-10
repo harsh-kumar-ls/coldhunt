@@ -284,6 +284,8 @@ async def test_telegram_drafts_and_buttons(ctx, monkeypatch):
     tg.updates = [tap(2, 42, f"ok:{item['id']}")]
     assert await telegram.handle_updates(ctx) == 1
     assert (await ctx.store.outbox("approved"))[0]["id"] == item["id"]
+    reply = tg.sent()[-1]
+    assert reply["text"].startswith("✅ Approved. Acme: priya@acme.example") and reply["reply_parameters"]["message_id"] == 1
     assert await ctx.store.get_setting(telegram.OFFSET_KEY) == "3"
     from coldhunt.db import now_iso
     since = now_iso()

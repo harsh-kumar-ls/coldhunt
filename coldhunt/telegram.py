@@ -56,11 +56,13 @@ async def chat(ctx) -> str:
     return str(ctx.cfg.telegram.chat_id or await ctx.store.get_setting(CHAT_KEY, ""))
 
 
-async def send(ctx, text: str, buttons: list[list[dict]] | None = None) -> dict | None:
+async def send(ctx, text: str, buttons: list[list[dict]] | None = None, reply_to: int | None = None) -> dict | None:
     cid = await chat(ctx)
     if not enabled(ctx) or not cid or ctx.dry_run:
         return None
     params = {"chat_id": cid, "text": text[:MAX_TEXT], "disable_web_page_preview": True}
+    if reply_to:
+        params["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
     if buttons:
         params["reply_markup"] = {"inline_keyboard": buttons}
     return await call(ctx.keys.telegram, "sendMessage", **params)
@@ -126,6 +128,24 @@ async def show_approved(ctx) -> int:
     return n
 
 
+async def _confirm(ctx, label: str, outbox_id: str) -> str:
+    """The line the bot replies with after a tap: what happened, to whom, and when it goes."""
+    item = await ctx.store.one("SELECT * FROM outbox WHERE id = ?", (outbox_id,))
+    if not item:
+        return label
+    contact = await ctx.store.get_contact(item["contact_id"])
+    role = await ctx.store.get_role(contact["role_id"]) if contact else None
+    who = f"{(role or {}).get('company', '')}: {item['to_email']}"
+    if label.startswith("✅"):
+        if sender.in_window(ctx.cfg):
+            when = "It goes out within a minute (send window is open)."
+        else:
+            start, end = next_window(ctx.cfg)
+            when = f"It goes out {start:%a %d %b}, {start:%H:%M}-{end:%H:%M}. Keep the Mac awake with coldhunt running."
+        return f"{label}. {who}\n{when}"
+    return f"{label}. {who}"
+
+
 async def _act(ctx, action: str, outbox_id: str) -> str:
     store = ctx.store
     if action == "ok":
@@ -161,12 +181,15 @@ async def handle_updates(ctx, timeout: int = 0) -> int:
             if not cid or from_chat != cid:
                 continue
             action, _, oid = str(cb.get("data") or "").partition(":")
-            label = await _act(ctx, action, oid) if action in ("ok", "re", "no") and oid else "Done"
-            approved += label.startswith("✅")
-            await call(token, "answerCallbackQuery", callback_query_id=cb["id"], text=label)
             m = cb.get("message") or {}
+            await call(token, "answerCallbackQuery", callback_query_id=cb["id"])   # stop the spinner first
+            if action not in ("ok", "re", "no") or not oid:
+                continue
+            label = await _act(ctx, action, oid)
+            approved += label.startswith("✅")
             await call(token, "editMessageReplyMarkup", chat_id=cid, message_id=m.get("message_id"),
                        reply_markup={"inline_keyboard": [[{"text": label, "callback_data": "done"}]]})
+            await send(ctx, await _confirm(ctx, label, oid), reply_to=m.get("message_id"))
         elif msg and str((msg.get("chat") or {}).get("id", "")) == cid:
             text = (msg.get("text") or "").strip().lower()
             if text.startswith("/status"):

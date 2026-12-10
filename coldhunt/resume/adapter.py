@@ -31,6 +31,14 @@ ALLOWED_TOOLS = [
 ]
 
 
+def allowed_tools(ws: Path) -> list[str]:
+    """ALLOWED_TOOLS plus the same rules by absolute path: a session that writes
+    /abs/workspace/cv/main_ch_x.tex isn't covered by the relative rule."""
+    root = str(Path(ws).expanduser().resolve())
+    return ALLOWED_TOOLS + [f"Edit(/{root}/cv/main_ch_*)", f"Bash(cd {root}/cv && pdflatex:*)",
+                            f"Bash(python3 tools/verify_pdf.py {root}/cv/build/main_ch_:*)"]
+
+
 @dataclass
 class Tailored:
     ok: bool
@@ -55,6 +63,27 @@ async def _run(argv: list[str], cwd: Path, timeout_s: float) -> tuple[int, str]:
         await proc.wait()
         return -1, "timed out"
     return proc.returncode or 0, (out or b"").decode("utf-8", "replace")
+
+
+def unwrap_json_output(raw: str) -> tuple[str, list[str]]:
+    """``claude -p --output-format json`` → (the reply text, short descriptions of denied tool calls).
+    Not JSON (an old CLI, an error): the raw text and no denials."""
+    for line in reversed((raw or "").splitlines()):
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                data = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, dict) and "result" in data:
+                denied = []
+                for d in data.get("permission_denials") or []:
+                    if isinstance(d, dict):
+                        args = d.get("tool_input") or {}
+                        what = args.get("file_path") or args.get("command") or ""
+                        denied.append(f"{d.get('tool_name', '?')}({str(what)[:120]})")
+                return str(data.get("result") or ""), denied
+    return raw or "", []
 
 
 def _result_line(output: str) -> dict | None:
@@ -113,13 +142,16 @@ async def tailor(settings, *, stem: str, role: dict, parsed_jd: dict, feedback: 
     if not exe:
         return Tailored(False, error="the claude CLI isn't on PATH")
     argv = [exe, "-p", f"{settings.claude_slash_command} {request.relative_to(ws)}",
-            "--permission-mode", "default", "--allowedTools", *ALLOWED_TOOLS]
-    code, out = await _run(argv, ws, settings.timeout_minutes * 60)
+            "--permission-mode", "default", "--output-format", "json", "--allowedTools", *allowed_tools(ws)]
+    code, raw = await _run(argv, ws, settings.timeout_minutes * 60)
+    out, denied = unwrap_json_output(raw)
+    why_denied = f" [denied: {'; '.join(denied[:4])}]" if denied else ""
     result = _result_line(out)
     if result and result.get("status") == "failed":
-        return Tailored(False, error=str(result.get("reason") or "tailoring failed")[:300], log_tail=out[-800:])
+        return Tailored(False, error=(str(result.get("reason") or "tailoring failed") + why_denied)[:500],
+                        log_tail=out[-800:])
     if not tex.exists() or tex.stat().st_mtime < started - 1:
-        return Tailored(False, error=f"no new {tex.name} (exit {code})", log_tail=out[-800:])
+        return Tailored(False, error=f"no new {tex.name} (exit {code}){why_denied}"[:500], log_tail=out[-800:])
     ok, log = await compile_tex(cv, stem)
     if not ok:
         return Tailored(False, error=f"pdflatex failed: {log[-200:]}", tex_path=str(tex))

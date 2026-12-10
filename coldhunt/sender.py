@@ -6,7 +6,8 @@ Before each email, in order (any "no" holds or cancels it, never sends it):
 3. the contact is still waiting for exactly this email, and nobody at the
    company has replied;
 4. company cooldown: no first email while a colleague's thread is live;
-5. the resume passed the ATS check and its Drive link is in the email;
+5. the resume passed the ATS check and is on Drive, and its link is in the
+   email (unless writer.resume_link_in_first_email is false);
 6. the linter passes (catches hand edits) - otherwise back to you for review;
 7. the inbox is connected and under today's cap (tier1 hard cap 20).
 """
@@ -17,6 +18,7 @@ from datetime import datetime, time as dtime
 from zoneinfo import ZoneInfo
 
 from coldhunt import google, lint
+from coldhunt.config import DAYS
 from coldhunt.db import (APPROVED, DONE, DROPPED, FAILED, FU1_QUEUED, FU1_SENT, FU2_QUEUED, FU2_SENT,
                          PENDING_REVIEW, QUEUED, RESUME_READY, SENT, now_iso)
 
@@ -27,6 +29,8 @@ def in_window(cfg, now: datetime | None = None) -> bool:
     w = cfg.sending.window
     now = now or datetime.now(ZoneInfo(cfg.identity.timezone))
     if w.weekdays_only and now.weekday() >= 5:
+        return False
+    if w.days and DAYS[now.weekday()] not in w.days:
         return False
     start, end = dtime.fromisoformat(w.start), dtime.fromisoformat(w.end)
     return start <= now.time() <= end
@@ -52,12 +56,14 @@ async def check(ctx, item: dict, contact: dict | None) -> tuple[str, str] | None
     resume = await store.get_resume(contact["role_id"])
     if not resume or resume["state"] != RESUME_READY or not resume.get("drive_link"):
         return APPROVED, "held: resume not ready or not on Drive"
-    body = lint.without_sign_off(item["body"], cfg.identity.first_name)
+    sig = cfg.writer.signature
+    body = lint.without_sign_off(item["body"], cfg.identity.first_name, sig)
     if cfg.sending.opt_out_line and body.endswith(cfg.sending.opt_out_line):
-        body = lint.without_sign_off(body[: -len(cfg.sending.opt_out_line)].rstrip(), cfg.identity.first_name)
+        body = lint.without_sign_off(body[: -len(cfg.sending.opt_out_line)].rstrip(), cfg.identity.first_name, sig)
+    needs_link = item["step"] == 1 and cfg.writer.resume_link_in_first_email
     problems = lint.lint(item["subject"], body, step=item["step"], wcfg=cfg.writer, angle=contact["angle"],
                          names=[contact["first_name"], contact["last_name"]],
-                         resume_link=resume["drive_link"] if item["step"] == 1 else "",
+                         resume_link=resume["drive_link"] if needs_link else "",
                          link_domains=cfg.sending.link_domains)
     if problems:
         return PENDING_REVIEW, "needs an edit: " + "; ".join(problems)[:250]

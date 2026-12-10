@@ -89,10 +89,11 @@ def lint(subject: str, body: str, *, step: int, wcfg, angle: str = "", names=(),
         problems.append(f"{n} words; this one needs at least {lo}")
 
     if step == 1:
-        if subject != subject.lower():
+        if wcfg.subject_lowercase and subject != subject.lower():
             problems.append("subject must be all lowercase")
-        if not 2 <= len(subject.split()) <= 4:
-            problems.append(f"subject is {len(subject.split())} words; use 2 to 4")
+        lo_s, hi_s = wcfg.subject_min_words, wcfg.subject_max_words
+        if not lo_s <= len(subject.split()) <= hi_s:
+            problems.append(f"subject is {len(subject.split())} words; use {lo_s} to {hi_s}")
         if body.count("?") > 1:
             problems.append("more than one question; keep the one that matters")
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", body) if p.strip()]
@@ -118,16 +119,21 @@ def lint(subject: str, body: str, *, step: int, wcfg, angle: str = "", names=(),
     return problems
 
 
-def with_sign_off(body: str, first_name: str) -> str:
+def with_sign_off(body: str, first_name: str, signature: str = "") -> str:
     body = body.rstrip()
     lines = body.split("\n")
     if lines and lines[-1].strip().lower().rstrip(",") in {first_name.lower(), "thanks", "cheers", "best"}:
         body = "\n".join(lines[:-1]).rstrip()
-    return f"{body}\n\n{first_name}" if first_name else body
+    sign = signature.strip() or first_name
+    return f"{body}\n\n{sign}" if sign else body
 
 
-def without_sign_off(body: str, first_name: str) -> str:
-    lines = (body or "").rstrip().split("\n")
+def without_sign_off(body: str, first_name: str, signature: str = "") -> str:
+    body = (body or "").rstrip()
+    sig = signature.strip()
+    if sig and body.endswith(sig):
+        return body[: -len(sig)].rstrip()
+    lines = body.split("\n")
     if first_name and lines and lines[-1].strip() == first_name:
         return "\n".join(lines[:-1]).rstrip()
     return body

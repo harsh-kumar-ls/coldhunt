@@ -22,9 +22,15 @@ from coldhunt.sources.serper import SerperBudget
 TEAM_PATHS = ("/about", "/about-us", "/team", "/our-team", "/company")
 
 
+# Near a decision-maker but not one: "Founder's Associate", "Founder's Office", "EA to the CEO".
+_NOT_DECIDER = re.compile(r"founder['’]?s\b|\b(assistant|intern|trainee|ea to|executive assistant)\b", re.I)
+
+
 def priority_of(title: str, cfg) -> tuple[int, int] | None:
     t = (title or "").lower()
     for prio, words in ((1, cfg.contacts.priority1_titles), (2, cfg.contacts.priority2_titles)):
+        if prio == 1 and _NOT_DECIDER.search(t):
+            continue
         for rank, w in enumerate(words):
             if re.search(r"(?<![a-z])" + re.escape(w) + r"(?![a-z])", t):
                 return prio, rank
@@ -72,7 +78,8 @@ async def run(ctx, args=None) -> None:
     cfg, store = ctx.cfg, ctx.store
     allowed = {"verified", "risky"} if cfg.contacts.send_to_risky else {"verified"}
     budget = SerperBudget(max(3, cfg.max_searches_per_run // 3))
-    roles = await store.roles_in(JD_QUALIFIED, limit=cfg.max_companies_per_run * 3)
+    states = (JD_QUALIFIED, NO_CONTACTS) if getattr(args, "retry", False) else (JD_QUALIFIED,)
+    roles = await store.roles_in(*states, limit=cfg.max_companies_per_run * 3)
     if not roles:
         ctx.say("No JD_QUALIFIED roles waiting for contacts.")
         return
@@ -113,7 +120,9 @@ async def run(ctx, args=None) -> None:
             found = await emailfind.find(person["first_name"], person["last_name"], domain, ctx.keys,
                                          known=person.get("email", ""), pattern=hunter.get("pattern"),
                                          published=published)
-            if found.email and found.status in allowed:
+            ok = found.status in allowed or (found.status == "risky" and cfg.contacts.send_to_risky_if_found
+                                             and found.found_not_guessed())
+            if found.email and ok:
                 picked[prio] = (person, found)
         if not picked:
             ctx.say(f"{role['company']} ({domain}): {len(ranked)} people found, none with a verified email")

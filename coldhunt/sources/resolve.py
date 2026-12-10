@@ -6,6 +6,7 @@ import re
 from urllib.parse import urljoin
 
 from coldhunt.net import domain_of, get
+from coldhunt.sources import careers
 from coldhunt.sources.boards import board_from_posting_url, board_on_page
 from coldhunt.sources.serper import SerperBudget, search
 
@@ -18,6 +19,12 @@ NOT_A_COMPANY = (
     "instagram.com", "facebook.com", "x.com", "twitter.com", "youtube.com", "github.com",
     "apps.apple.com", "play.google.com", "zaubacorp.com", "instahyre.com", "cutshort.io",
     "internshala.com", "foundit.in", "bloomberg.com", "reuters.com",
+    # job aggregators and listing sites: they name many companies, not themselves
+    "google.com", "notion.site", "notion.so", "substack.com", "docs.google.com", "sites.google.com",
+    "weekday.works", "oneroadmap.io", "getinstartups.com", "hirist.tech", "iimjobs.com", "naukri.com",
+    "shine.com", "timesjobs.com", "apna.co", "unstop.com", "simplyhired.com", "ziprecruiter.com",
+    "builtin.com", "remoteok.com", "weworkremotely.com", "remotive.com", "jobgether.com", "himalayas.app",
+    "otta.com", "welcometothejungle.com", "startup.jobs", "workingnomads.com", "jooble.org", "talent.com",
 )
 
 
@@ -56,11 +63,28 @@ async def resolve_domain(company: str, api_key: str, budget: SerperBudget, *, hi
 _CAREERS = re.compile(r"""href=["']([^"']*(?:career|jobs|join-us|joinus|work-with-us|hiring)[^"']*)["']""", re.I)
 
 
-async def find_board(domain: str) -> tuple[str, str] | None:
-    """(ats, token) from links on the company's own site, never a guessed token."""
+async def find_jobs(domain: str, careers_pages: bool = True) -> tuple[str, str] | None:
+    """(ats, token) for the job board the company's site links to, else ("page", careers URL)
+    when careers_pages is on and the site has a careers page. None: nothing to read."""
     status, _, html = await get(f"https://{domain}/", accept="text/html")
     if status != 200 or not html:
         return None
+    hit = await _board_from_site(domain, html)
+    if hit or not careers_pages:
+        return hit
+    url = await careers.find_page(domain, html)
+    if url:
+        status, _, page = await get(url, accept="text/html")
+        return board_on_page(page) or ("page", url)
+    return None
+
+
+async def find_board(domain: str) -> tuple[str, str] | None:
+    """(ats, token) from links on the company's own site, never a guessed token."""
+    return await find_jobs(domain, careers_pages=False)
+
+
+async def _board_from_site(domain: str, html: str) -> tuple[str, str] | None:
     hit = board_on_page(html)
     if hit:
         return hit

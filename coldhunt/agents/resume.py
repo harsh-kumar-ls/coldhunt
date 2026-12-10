@@ -14,7 +14,7 @@ about gets one tailored resume:
 
 from __future__ import annotations
 
-from coldhunt import google
+from coldhunt import google, scoring
 from coldhunt.db import CONTACT_VERIFIED, NEEDS_REVIEW, RESUME_PENDING, RESUME_READY
 from coldhunt.resume import adapter, ats
 from coldhunt.resume.jd_parser import parse_jd
@@ -45,6 +45,10 @@ async def upload(ctx, role: dict, resume: dict, pdf: str) -> tuple[str, str, str
         return "", "", str(e)
 
 
+def min_score(ctx, role: dict) -> int:
+    return ctx.cfg.pitch.ats_min_score if scoring.is_pitch(role) else ctx.cfg.resume.ats_min_score
+
+
 async def tailor_role(ctx, role: dict) -> str:
     s = ctx.cfg.resume
     store = ctx.store
@@ -71,7 +75,7 @@ async def tailor_role(ctx, role: dict) -> str:
             ctx.say(f"  attempt {attempts}: tailoring failed: {result.error}")
             feedback = ["The last attempt produced no usable PDF: " + result.error[:200]]
             continue
-        report = ats.check_pdf(result.pdf_path, parsed, min_score=s.ats_min_score, forbid=s.forbid_patterns)
+        report = ats.check_pdf(result.pdf_path, parsed, min_score=min_score(ctx, role), forbid=s.forbid_patterns)
         ctx.say(f"  attempt {attempts}: ATS {report.score} (keywords {report.keyword_score:.0%}, "
                 f"context {report.context_score:.0%}), {report.pages} page(s)"
                 + (f"; {'; '.join(report.hard_failures)}" if report.hard_failures else ""))
@@ -108,8 +112,9 @@ async def tailor_role(ctx, role: dict) -> str:
 
 async def run(ctx, args=None) -> None:
     store = ctx.store
+    retry = bool(getattr(args, "retry", False))
     groups: dict[str, list[dict]] = {}
-    for c in await store.contacts_in(CONTACT_VERIFIED):
+    for c in await store.contacts_in(*((CONTACT_VERIFIED, NEEDS_REVIEW) if retry else (CONTACT_VERIFIED,))):
         groups.setdefault(c["role_id"], []).append(c)
     if not groups:
         ctx.say("No contacts waiting for a resume.")
@@ -121,6 +126,17 @@ async def run(ctx, args=None) -> None:
             continue
         resume = await store.get_resume(role_id)
         state = resume["state"] if resume else RESUME_PENDING
+        if retry and state == NEEDS_REVIEW and not ctx.dry_run:
+            # A PDF that now passes (e.g. a pitch, judged by the hard checks only) goes on as it is.
+            if resume.get("pdf_path"):
+                report = ats.check_pdf(resume["pdf_path"], resume["jd_json"], min_score=min_score(ctx, role),
+                                       forbid=ctx.cfg.resume.forbid_patterns)
+                if report.passed:
+                    ctx.say(f"{role['company']} / {role['title']}: existing resume passes now (ATS {report.score})")
+                    ctx.say("  " + await approve(ctx, role_id))
+                    continue
+            await store.transition("resume", role_id, RESUME_PENDING, agent="resume", detail="retry")
+            state = RESUME_PENDING
         if state == RESUME_PENDING:
             if tailored >= ctx.cfg.resume.max_per_run:
                 continue
@@ -138,7 +154,7 @@ async def approve(ctx, role_id: str) -> str:
     role, resume = await ctx.store.get_role(role_id), await ctx.store.get_resume(role_id)
     if not role or not resume or not resume.get("pdf_path"):
         return "no resume PDF recorded for that role"
-    report = ats.check_pdf(resume["pdf_path"], resume["jd_json"], min_score=ctx.cfg.resume.ats_min_score,
+    report = ats.check_pdf(resume["pdf_path"], resume["jd_json"], min_score=min_score(ctx, role),
                            forbid=ctx.cfg.resume.forbid_patterns)
     if report.hard_failures:
         return "still failing: " + "; ".join(report.hard_failures)

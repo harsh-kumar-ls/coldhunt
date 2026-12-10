@@ -98,6 +98,29 @@ def html_to_text(raw: str) -> str:
     return "\n".join(out).strip()
 
 
+_ROBOTS: dict[str, object] = {}
+ROBOTS_AGENT = "coldhunt"
+
+
+async def allowed(url: str) -> bool:
+    """robots.txt lets coldhunt read this URL. No robots.txt (or an unreadable one) allows;
+    401/403 on robots.txt disallows the site, as the standard says."""
+    from urllib.robotparser import RobotFileParser
+    parsed = urlparse(url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    if origin not in _ROBOTS:
+        status, _, text = await get(origin + "/robots.txt", accept="text/plain")
+        rp = RobotFileParser()
+        if status in (401, 403):
+            rp.disallow_all = True
+        elif status == 200 and text and "<html" not in text[:500].lower():
+            rp.parse(text.splitlines())
+        else:
+            rp.allow_all = True
+        _ROBOTS[origin] = rp
+    return _ROBOTS[origin].can_fetch(ROBOTS_AGENT, url)
+
+
 def domain_of(url: str) -> str:
     """'https://www.Acme.io/careers' → 'acme.io'."""
     try:

@@ -27,6 +27,8 @@ HUNTER_PATTERN = {
     "{first}-{last}": "{first}-{last}", "{last}{f}": "{last}{f}",
 }
 MAX_VERIFIES_PER_PERSON = 3
+FOUND_KNOWN = "known address"            # Hunter (or Apollo) has it on file from public sources
+FOUND_PUBLISHED = "published on their site"
 
 
 @dataclass
@@ -34,6 +36,9 @@ class Found:
     email: str
     status: str          # verified / risky / invalid / unknown
     how: str = ""
+
+    def found_not_guessed(self) -> bool:
+        return self.how in (FOUND_KNOWN, FOUND_PUBLISHED)
 
 
 def _ascii(name: str) -> str:
@@ -138,12 +143,12 @@ async def find(first: str, last: str, domain: str, keys, *, known: str = "", pat
     if not (first and last and domain) or not await has_mx(domain):
         return Found("", "invalid", "no mail server")
     if known and known.endswith("@" + domain):
-        return Found(known, await verify(known, keys), "known address")
+        return Found(known, await verify(known, keys), FOUND_KNOWN)
     learned = pattern
     for addr in published:
         p = pattern_of(addr, first, last)
         if p:
-            return Found(addr, await verify(addr, keys), "published on their site")
+            return Found(addr, await verify(addr, keys), FOUND_PUBLISHED)
     for addr in published:
         local = addr.partition("@")[0]
         if "." in local or "_" in local:       # a colleague's address tells us the pattern

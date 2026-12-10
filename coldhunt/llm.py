@@ -84,7 +84,8 @@ class LLM:
             logger.warning("claude CLI timed out")
             return ""
         if proc.returncode != 0:
-            logger.warning(f"claude CLI failed: {err.decode(errors='replace')[:200]}")
+            why = (err.decode(errors="replace").strip() or out.decode(errors="replace").strip())[:200]
+            logger.warning(f"claude CLI failed: {why or f'exit code {proc.returncode}'}")
             return ""
         return out.decode(errors="replace").strip()
 

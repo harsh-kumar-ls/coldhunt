@@ -22,6 +22,9 @@ class ConfigError(Exception):
     pass
 
 
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
 class Identity(BaseModel):
     name: str = ""                       # full name, used in the writer prompt
     first_name: str = ""                 # the sign-off under every email
@@ -41,6 +44,17 @@ class SendWindow(BaseModel):
     start: str = "09:30"
     end: str = "18:30"
     weekdays_only: bool = True
+    # Only these days, e.g. ["tue", "wed", "thu"]. Empty: every day (or Mon-Fri with weekdays_only).
+    days: list[str] = Field(default_factory=list)
+
+    @field_validator("days")
+    @classmethod
+    def _days(cls, v: list[str]) -> list[str]:
+        out = [d.strip().lower()[:3] for d in v]
+        bad = [d for d in out if d not in DAYS]
+        if bad:
+            raise ValueError(f"unknown day(s) {bad}; use mon, tue, wed, thu, fri, sat, sun")
+        return out
 
 
 class Sending(BaseModel):
@@ -67,7 +81,11 @@ class Inbox(BaseModel):
 class Availability(BaseModel):
     graduation: str = ""                 # YYYY-MM-DD; before it, the two rules below apply
     internships_remote_only: bool = True
+    internships_only: bool = False       # skip every role that isn't an internship
     fulltime_requires_late_start: bool = True
+    # A full-time role whose JD shows no sign it takes your start date: "skip" it, or "ask":
+    # email anyway and make the ask whether a start after graduation works for the team.
+    late_start_policy: Literal["skip", "ask"] = "skip"
     late_start_markers: list[str] = Field(default_factory=lambda: [
         "graduating", "new grad", "fresh graduate", "freshers", "campus", "batch of",
         "final year", "final-year", "university graduate"])
@@ -82,11 +100,22 @@ class Sources(BaseModel):
     linkedin_posts: bool = True
     rss_lookback_days: int = 45
     search_region: str = "India"
+    # Job-board searches: one query for all target roles in these places (e.g. your cities), plus one
+    # for remote roles in search_region. Empty: the older one-query-per-role search.
+    search_locations: list[str] = Field(default_factory=list)
+    search_country: str = ""             # Google country code for results, e.g. "in"
+    search_pages: int = Field(default=1, ge=1, le=3)   # result pages per board query (10 results each)
+    # Companies checked every run, no search needed: a website ("cred.club") or a board ("lever:cred").
+    watchlist: list[str] = Field(default_factory=list)
+    # Read product roles from a company's own careers page when it has no Greenhouse/Lever/Ashby/Workable board.
+    careers_pages: bool = True
 
 
 class Contacts(BaseModel):
     max_per_company: int = Field(default=2, ge=1, le=2)
     send_to_risky: bool = False          # catch-all domains
+    # Catch-all domain, but the address was found (Hunter, the company's site), not guessed: allow it.
+    send_to_risky_if_found: bool = False
     use_hunter: bool = True
     use_apollo: bool = False
     hunter_monthly_searches: int = 25
@@ -126,6 +155,36 @@ class Writer(BaseModel):
     builder_note_max_words: int = 60
     max_lint_retries: int = Field(default=2, ge=0, le=5)
     require_examples: bool = True
+    # Subject rules for the first email.
+    subject_min_words: int = Field(default=2, ge=1, le=15)
+    subject_max_words: int = Field(default=4, ge=1, le=15)
+    subject_lowercase: bool = True
+    # false: email 1 carries no resume link (send it when they ask). The ATS gate still runs.
+    resume_link_in_first_email: bool = True
+    # false: never fall back to a short builder note; a role with no specific hook gets no email.
+    allow_builder_note: bool = True
+    # Text under every email instead of just your first name (plain text, may span lines).
+    signature: str = ""
+
+
+class Pitch(BaseModel):
+    # Cold-pitch funded / YC / hiring-post startups that posted no role for you.
+    enabled: bool = False
+    title: str = "Product Intern"        # what you pitch for; the role is "<title> (open pitch)"
+    min_fit: int = Field(default=60, ge=0, le=100)
+    max_per_run: int = Field(default=5, ge=0, le=50)
+    # The "JD" of a pitch is a guess, and email 1 carries no resume: score the CV against it only
+    # this hard (0: just the hard checks, one page, readable, contact details, no forbidden text).
+    ats_min_score: int = Field(default=0, ge=0, le=100)
+
+
+class Telegram(BaseModel):
+    # Drafts come to your Telegram with Approve / Redraft / Skip buttons, plus a message saying
+    # when the Mac must be awake for a send window. Token: TELEGRAM_BOT_TOKEN in .env.
+    enabled: bool = True
+    chat_id: str = ""                  # set by `coldhunt telegram link`; leave empty
+    remind_hours_before: int = Field(default=12, ge=1, le=72)
+    poll_seconds: int = Field(default=25, ge=5, le=50)
 
 
 class Followup(BaseModel):
@@ -152,6 +211,9 @@ class Config(BaseModel):
     locations_ok: list[str] = Field(default_factory=lambda: [
         "india", "remote", "bengaluru", "bangalore", "delhi", "new delhi", "ncr", "gurugram",
         "gurgaon", "noida", "mumbai", "hyderabad", "pune", "anywhere"])
+    # true: a remote role must also be open where you are. Its location (minus the word "remote") must
+    # be empty, global or in locations_ok, and the JD mustn't restrict it to another country.
+    remote_must_match_location: bool = False
     min_fit_score: int = Field(default=60, ge=0, le=100)
     tier1_min_score: int = Field(default=85, ge=0, le=100)
     llm_scoring: bool = True
@@ -165,6 +227,8 @@ class Config(BaseModel):
     drive: Drive = Drive()
     writer: Writer = Writer()
     followup: Followup = Followup()
+    pitch: Pitch = Pitch()
+    telegram: Telegram = Telegram()
 
     def role_keywords(self) -> list[str]:
         out: list[str] = []
@@ -195,6 +259,7 @@ class Keys:
     google_client_id: str = ""
     google_client_secret: str = ""
     anthropic: str = ""
+    telegram: str = ""
 
 
 def load_keys() -> Keys:
@@ -204,7 +269,7 @@ def load_keys() -> Keys:
     return Keys(serper=g("SERPER_API_KEY"), hunter=g("HUNTER_API_KEY"), reoon=g("REOON_API_KEY"),
                 zerobounce=g("ZEROBOUNCE_API_KEY"), apollo=g("APOLLO_API_KEY"),
                 google_client_id=g("GOOGLE_CLIENT_ID"), google_client_secret=g("GOOGLE_CLIENT_SECRET"),
-                anthropic=g("ANTHROPIC_API_KEY"))
+                anthropic=g("ANTHROPIC_API_KEY"), telegram=g("TELEGRAM_BOT_TOKEN"))
 
 
 def load_config(path=None) -> Config:

@@ -12,6 +12,7 @@ from coldhunt.context import Ctx
 from coldhunt.db import (CONTACT_VERIFIED, EXHAUSTED, FU1_QUEUED, FU1_SENT, FU2_QUEUED, FU2_SENT, JD_QUALIFIED,
                          OOO_PAUSED, QUEUED, RESUME_READY, SENT, Store)
 
+REAL_IN_WINDOW = sender.in_window
 LINK = "https://drive.google.com/file/d/abc123/view"
 EMAIL1 = {"subject": "apm role at acme",
           "body": ("hey priya,\n\nsaw acme is hiring an apm to own onboarding. that's the part of b2b saas i like "
@@ -239,3 +240,91 @@ async def test_dashboard_auth(ctx):
         assert c.get("/api/summary", headers={"Authorization": "Bearer t0ken-for-tests-only-0123456789"}).status_code == 200
     with TestClient(app, base_url="http://evil.example") as c:
         assert c.get("/").status_code == 400
+
+
+class FakeTelegram:
+    def __init__(self):
+        self.calls, self.updates = [], []
+
+    async def __call__(self, token, method, timeout=30, **params):
+        self.calls.append((method, params))
+        if method == "getUpdates":
+            out, self.updates = self.updates, []
+            return out
+        return {"message_id": len(self.calls)}
+
+    def sent(self):
+        return [p for m, p in self.calls if m == "sendMessage"]
+
+
+def tap(n, chat, data):
+    return {"update_id": n, "callback_query": {"id": f"cb{n}", "data": data,
+                                                "message": {"message_id": 1, "chat": {"id": chat}}}}
+
+
+async def test_telegram_drafts_and_buttons(ctx, monkeypatch):
+    from coldhunt import telegram
+    from coldhunt.config import Keys
+    tg = FakeTelegram()
+    monkeypatch.setattr(telegram, "call", tg)
+    ctx.keys = Keys(telegram="t0ken")
+    await ctx.store.set_setting(telegram.CHAT_KEY, "42")
+    ctx.llm = FakeLLM([EMAIL1])
+    _, (p1, _) = await seed(ctx)
+    await writer.run(ctx)
+    assert await telegram.notify_drafts(ctx) == 1
+    assert await telegram.notify_drafts(ctx) == 0                  # each draft once
+    msg = tg.sent()[0]
+    assert msg["chat_id"] == "42" and "Acme" in msg["text"] and "apm role at acme" in msg["text"]
+    item = (await ctx.store.outbox("pending_review"))[0]
+    tg.updates = [tap(1, 999, f"ok:{item['id']}")]                 # a stranger's tap does nothing
+    assert await telegram.handle_updates(ctx) == 0
+    assert (await ctx.store.outbox("pending_review"))
+    tg.updates = [tap(2, 42, f"ok:{item['id']}")]
+    assert await telegram.handle_updates(ctx) == 1
+    assert (await ctx.store.outbox("approved"))[0]["id"] == item["id"]
+    assert await ctx.store.get_setting(telegram.OFFSET_KEY) == "3"
+
+
+async def test_telegram_skip_cancels_contact(ctx, monkeypatch):
+    from coldhunt import telegram
+    from coldhunt.config import Keys
+    tg = FakeTelegram()
+    monkeypatch.setattr(telegram, "call", tg)
+    ctx.keys = Keys(telegram="t0ken")
+    await ctx.store.set_setting(telegram.CHAT_KEY, "42")
+    ctx.llm = FakeLLM([EMAIL1])
+    _, (p1, _) = await seed(ctx)
+    await writer.run(ctx)
+    item = (await ctx.store.outbox("pending_review"))[0]
+    tg.updates = [tap(1, 42, f"no:{item['id']}")]
+    await telegram.handle_updates(ctx)
+    assert (await ctx.store.get_contact(p1))["state"] == "CANCELLED"
+
+
+async def test_telegram_window_reminders(ctx, monkeypatch):
+    from zoneinfo import ZoneInfo
+    from coldhunt import telegram
+    from coldhunt.config import Keys
+    monkeypatch.setattr(sender, "in_window", REAL_IN_WINDOW)
+    tg = FakeTelegram()
+    monkeypatch.setattr(telegram, "call", tg)
+    ctx.keys = Keys(telegram="t0ken")
+    ctx.cfg.sending.window.days = ["tue", "wed", "thu"]
+    ctx.cfg.sending.window.start, ctx.cfg.sending.window.end = "09:00", "11:00"
+    await ctx.store.set_setting(telegram.CHAT_KEY, "42")
+    ctx.llm = FakeLLM([EMAIL1])
+    await seed(ctx)
+    await writer.run(ctx)
+    await ctx.store.approve((await ctx.store.outbox("pending_review"))[0]["id"])
+    ist = ZoneInfo("Asia/Kolkata")
+    thu_evening = datetime(2026, 12, 10, 17, 37, tzinfo=ist)
+    start, end = telegram.next_window(ctx.cfg, thu_evening)
+    assert (start.strftime("%a %H:%M"), end.strftime("%H:%M")) == ("Tue 09:00", "11:00")
+    await telegram.remind(ctx, thu_evening)
+    await telegram.remind(ctx, thu_evening)                         # told once
+    assert len(tg.sent()) == 1 and "Tuesday 15 Dec" in tg.sent()[0]["text"]
+    await telegram.remind(ctx, datetime(2026, 12, 14, 22, 0, tzinfo=ist))   # 11h before: reminder
+    assert len(tg.sent()) == 2 and tg.sent()[1]["text"].startswith("⏰")
+    await telegram.remind(ctx, datetime(2026, 12, 15, 9, 30, tzinfo=ist))   # in the window: quiet
+    assert len(tg.sent()) == 2

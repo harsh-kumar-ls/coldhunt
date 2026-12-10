@@ -12,8 +12,13 @@ _LEVEL_GOOD = re.compile(
     r"0\s*[-–to]+\s*[12]\s*(\+\s*)?years?|early[- ]career|campus)\b", re.I)
 _YEARS = re.compile(r"(\d{1,2})\s*\+?\s*(?:[-–to]+\s*\d{1,2}\s*)?\+?\s*years?", re.I)
 _PRODUCT = re.compile(r"\bproduct\b", re.I)
-_LEVEL_WORD = re.compile(r"\b(manager|intern|analyst|associate|apm|owner|specialist|fellow)\b", re.I)
+_LEVEL_WORD = re.compile(r"\b(manager|intern(ship)?|analyst|associate|apm|owner|specialist|fellow)\b", re.I)
 SIGNAL_POINTS = {"funding": 10, "yc": 8, "linkedin": 8, "hiring": 5}
+PITCH_PREFIX = "pitch:"          # jd_url of an open pitch (no posted role)
+
+
+def is_pitch(role: dict) -> bool:
+    return str(role.get("jd_url") or "").startswith(PITCH_PREFIX)
 
 
 @dataclass
@@ -46,10 +51,46 @@ def min_years(text: str) -> int | None:
     return min(found) if found else None
 
 
-def location_ok(location: str, remote: bool, cfg) -> bool:
-    if remote or not (location or "").strip():
+_REMOTE_WORDS = re.compile(r"\b(fully remote|remote|work from home|wfh|distributed|telecommute)\b", re.I)
+_GLOBAL = re.compile(r"\b(anywhere|worldwide|global(ly)?|international|apac|asia|asia[- ]pacific|"
+                     r"any (country|location)|all locations)\b", re.I)
+_PLACES = ("united states", "usa", "u.s.", "us", "canada", "united kingdom", "uk", "europe", "eu", "emea",
+           "latam", "latin america", "germany", "france", "spain", "netherlands", "poland", "ireland",
+           "portugal", "brazil", "mexico", "colombia", "argentina", "philippines", "australia",
+           "new zealand", "singapore", "japan", "israel", "nigeria", "kenya", "south africa", "pakistan")
+_ELSEWHERE = re.compile(
+    r"(?:must|need to|needs to|should|required to)\s+(?:be\s+)?(?:based|located|living|residing|reside)\s+in\s+"
+    r"(?:the\s+)?(" + "|".join(re.escape(p) for p in _PLACES) + r")\b"
+    r"|authori[sz]ed to work in\s+(?:the\s+)?(" + "|".join(re.escape(p) for p in _PLACES) + r")\b"
+    r"|\b(?:us|u\.s\.|uk|eu|canada|latam)[- ]based (?:candidates|applicants) only\b"
+    r"|\bremote \((?:us|usa|uk|eu|canada|latam)[^)]*\)", re.I)
+
+
+def remote_open_here(location: str, description: str, cfg) -> bool:
+    """A remote role is open to you: no other country named as its place, none required in the JD."""
+    rest = _REMOTE_WORDS.sub(" ", location or "")
+    rest = re.sub(r"[\s,;|/()\-–—:]+", " ", rest).strip()
+    if rest and not _GLOBAL.search(rest) and not any(has_phrase(rest, p) for p in cfg.locations_ok):
+        return False
+    m = _ELSEWHERE.search(description or "")
+    return not (m and not any(has_phrase(m.group(0), p) for p in cfg.locations_ok))
+
+
+def location_ok(location: str, remote: bool, cfg, description: str = "") -> bool:
+    if remote:
+        return remote_open_here(location, description, cfg) if cfg.remote_must_match_location else True
+    if not (location or "").strip():
         return True
     return any(has_phrase(location, p) for p in cfg.locations_ok)
+
+
+def needs_start_ask(title: str, description: str, employment: str, cfg, today: date | None = None) -> bool:
+    """A full-time role, before graduation, whose JD shows no sign it takes a post-graduation start."""
+    grad, av = cfg.graduation(), cfg.availability
+    if not grad or (today or date.today()) >= grad or employment == "intern" or not av.fulltime_requires_late_start:
+        return False
+    text = f"{title}\n{description}".lower()
+    return not any(m.lower() in text for m in [*av.late_start_markers, str(grad.year)])
 
 
 def score(*, title: str, location: str, description: str, remote: bool, employment: str,
@@ -61,20 +102,22 @@ def score(*, title: str, location: str, description: str, remote: bool, employme
     if tm == 0:
         return Fit(0, False, ["title doesn't match a target role"], "title mismatch")
     reasons.append(f"title +{tm}")
-    if not location_ok(location, remote, cfg):
-        return Fit(0, False, reasons + [f"location '{location}'"], "outside allowed locations and not remote")
+    if not location_ok(location, remote, cfg, description):
+        why = "remote, but only for another country" if remote else "outside allowed locations and not remote"
+        return Fit(0, False, reasons + [f"location '{location}'"], why)
 
     grad = cfg.graduation()
     av = cfg.availability
+    if av.internships_only and employment != "intern":
+        return Fit(0, False, reasons + ["not an internship"], "not an internship")
     if grad and (today or date.today()) < grad:
         if employment == "intern" and av.internships_remote_only and not remote:
             return Fit(0, False, reasons + ["internship not fully remote"], "on-site/hybrid internship before graduation")
-        if employment != "intern" and av.fulltime_requires_late_start:
-            text = f"{title}\n{description}".lower()
-            markers = [*av.late_start_markers, str(grad.year)]
-            if not any(m.lower() in text for m in markers):
+        if needs_start_ask(title, description, employment, cfg, today):
+            if av.late_start_policy != "ask":
                 return Fit(0, False, reasons + [f"full-time, no sign it takes a {grad.year} start"],
                            "full-time start before graduation")
+            reasons.append(f"full-time, no sign of a {grad.year} start: the email asks")
 
     total = tm
     years = min_years(description)

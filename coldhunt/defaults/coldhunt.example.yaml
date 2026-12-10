@@ -81,3 +81,9 @@ followup:
   ooo_pause_days: 7
   auto_send_tier1: false
   auto_send_tier2: true
+
+# Approve drafts from Telegram, and get told when the Mac must be awake for a send
+# window. Put TELEGRAM_BOT_TOKEN in .env, then `coldhunt telegram link`.
+telegram:
+  enabled: true
+  remind_hours_before: 12

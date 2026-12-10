@@ -64,7 +64,48 @@ def cmd_daemon(args) -> int:
     while True:
         started = time.time()
         subprocess.run([sys.executable, "-m", "coldhunt", "run"], check=False)
-        time.sleep(max(60, args.every * 60 - (time.time() - started)))
+        _listen_until(started + args.every * 60)
+
+
+def _listen_until(deadline: float) -> None:
+    """Between runs: answer Telegram buttons within seconds, and send right away
+    when you approve something inside a send window. Plain sleep without Telegram."""
+    from coldhunt import sender, telegram
+    from coldhunt.context import make_ctx
+
+    async def go():
+        ctx = await make_ctx()
+        if not telegram.enabled(ctx) or not await telegram.chat(ctx):
+            return False
+        while time.time() < deadline - 5:
+            approved = await telegram.handle_updates(ctx, timeout=int(min(ctx.cfg.telegram.poll_seconds,
+                                                                        max(1, deadline - time.time()))))
+            if approved and sender.in_window(ctx.cfg):
+                mark = len(ctx.report)
+                await sender.drain(ctx)
+                await telegram.report_sent(ctx, ctx.report[mark:])
+        return True
+    try:
+        if asyncio.run(go()):
+            return
+    except Exception as e:      # never let Telegram stop the daemon
+        logging.getLogger("coldhunt").warning(f"telegram listener: {e}")
+    time.sleep(max(60, deadline - time.time()))
+
+
+def cmd_telegram(args) -> int:
+    from coldhunt import telegram
+
+    async def fn(ctx, a):
+        if a.action == "link":
+            ctx.say(await telegram.link(ctx))
+        elif a.action == "test":
+            sent = await telegram.send(ctx, "👋 coldhunt test message.\n\n" + await telegram.status_text(ctx))
+            ctx.say("Sent." if sent else "Not sent: check TELEGRAM_BOT_TOKEN and run `coldhunt telegram link`.")
+        elif a.action == "drafts":
+            ctx.say(f"{await telegram.notify_drafts(ctx)} new draft(s) sent")
+            ctx.say(f"{await telegram.handle_updates(ctx)} approved from earlier taps")
+    return _run(fn, args, dry=False)
 
 
 def cmd_init(args) -> int:
@@ -178,6 +219,9 @@ def main(argv=None) -> int:
     s = sub.add_parser("init", help="Create coldhunt.yaml, .env and prompts/ here")
     s.add_argument("--force", action="store_true")
     s.set_defaults(func=cmd_init)
+    s = sub.add_parser("telegram", help="Approve drafts from Telegram: link, test, drafts")
+    s.add_argument("action", choices=["link", "test", "drafts"])
+    s.set_defaults(func=cmd_telegram)
     s = sub.add_parser("connect", help="Sign in to a Gmail inbox (one time)")
     s.add_argument("address")
     s.add_argument("--drive", action="store_true", help="also allow the resume folder on Drive")
@@ -185,6 +229,10 @@ def main(argv=None) -> int:
     for name, (_, _, help_text) in AGENTS.items():
         s = sub.add_parser(name, help=help_text)
         s.add_argument("--dry-run", action="store_true", help="show what would happen; change nothing")
+        if name == "contacts":
+            s.add_argument("--retry", action="store_true", help="also retry roles that found no contact before")
+        if name == "resume":
+            s.add_argument("--retry", action="store_true", help="re-check or re-tailor NEEDS_REVIEW resumes")
         s.set_defaults(func=cmd_agent)
     s = sub.add_parser("run", help="Everything, in order")
     s.add_argument("--dry-run", action="store_true")

@@ -21,7 +21,7 @@ class SerperBudget:
 
 
 async def search(query: str, api_key: str, budget: SerperBudget, *, num: int = 10,
-                 tbs: str = "") -> list[dict]:
+                 tbs: str = "", gl: str = "", page: int = 1) -> list[dict]:
     """Organic results as [{title, link, snippet, date}]. [] without a key,
     out of budget, or on any error."""
     if not api_key or not budget.take():
@@ -30,6 +30,10 @@ async def search(query: str, api_key: str, budget: SerperBudget, *, num: int = 1
     payload = {"q": query, "num": max(1, min(num, 10))}
     if tbs:
         payload["tbs"] = tbs          # e.g. "qdr:m" = past month
+    if gl:
+        payload["gl"] = gl            # country of the results, e.g. "in"
+    if page > 1:
+        payload["page"] = page
     try:
         async with httpx.AsyncClient(timeout=20) as client:
             r = await client.post("https://google.serper.dev/search",

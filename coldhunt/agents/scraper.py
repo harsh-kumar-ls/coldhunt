@@ -27,12 +27,47 @@ BOARD_SITES = ("(site:jobs.lever.co OR site:boards.greenhouse.io OR site:job-boa
                "OR site:jobs.ashbyhq.com OR site:apply.workable.com)")
 
 
+_JOBBY = re.compile(r"\b(intern(ship)?|manager|product|analyst|associate|engineer|designer|apm|summer|"
+                    r"winter|fall|spring|graduate|trainee|role|job|hiring|remote|20\d\d)\b", re.I)
+
+
 def company_from_result_title(title: str) -> str:
-    """'Job Application for APM at Acme' / 'Acme - Product Intern' → 'Acme'."""
-    m = re.search(r"\bat\s+(.+?)\s*$", title)
+    """'Job Application for APM at Acme' / 'Product Intern @ Acme' / 'Acme - Product Intern' → 'Acme'.
+    '' when the only candidate looks like a job title, not a company (the board then names it)."""
+    title = re.sub(r"\s*[|·]\s*(greenhouse|lever|ashby|workable)\b.*$", "", title or "", flags=re.I).strip()
+    m = re.search(r"(?:\bat|@)\s+([^@]+?)\s*$", title)
     if m:
-        return m.group(1).strip()
-    return title.split(" - ")[0].strip() if " - " in title else ""
+        name = m.group(1).strip()
+    elif " - " in title:
+        name = title.split(" - ")[0].strip()
+    else:
+        return ""
+    return "" if _JOBBY.search(name) or len(name) > 40 else name
+
+
+def company_from_site_title(title: str, domain: str) -> str:
+    """'Associate Product Manager - NextLeap' → 'NextLeap'; a job-like or long title → the domain's name."""
+    parts = [p.strip() for p in re.split(r"\s+[|\-–—:]\s+|\s*\|\s*", title or "") if p.strip()]
+    for part in parts:
+        if not _JOBBY.search(part) and 1 < len(part) <= 30 and not re.search(r"\b(careers?|jobs|open roles)\b", part, re.I):
+            return part
+    return domain.split(".")[0].capitalize() if domain else ""
+
+
+def _or(terms: list[str]) -> str:
+    return "(" + " OR ".join(f'"{t}"' for t in terms) + ")"
+
+
+def board_queries(cfg) -> list[tuple[str, int]]:
+    """(query, page) for job-board postings."""
+    src = cfg.sources
+    roles = cfg.role_keywords()
+    if not src.search_locations:
+        return [(f'{BOARD_SITES} "{role}" {where}', 1) for role in roles[:4] for where in (src.search_region, "remote")]
+    role_q = _or(roles[:6])
+    queries = [f"{BOARD_SITES} {role_q} {_or(src.search_locations[:8])}",
+               f'{BOARD_SITES} {role_q} ("remote" OR "work from home") "{src.search_region}"']
+    return [(q, page) for q in queries for page in range(1, src.search_pages + 1)]
 
 
 async def _companies_from_posts(ctx, results: list[dict]) -> list[str]:
@@ -63,8 +98,9 @@ async def _model_fit(ctx, p: Posting) -> tuple[int, str] | None:
         return None
 
 
-async def collect_boards(ctx, budget: SerperBudget) -> list[tuple]:
-    """(ats, token, company, domain, signal, detail) to read."""
+async def collect_boards(ctx, budget: SerperBudget, pitch_leads: list | None = None) -> list[tuple]:
+    """(ats, token, company, domain, signal, detail) to read. Company leads (funding, YC, LinkedIn)
+    with a website are also appended to ``pitch_leads`` as (company, domain, signal, detail), for pitching."""
     cfg, key = ctx.cfg, ctx.keys.serper
     boards: dict = {}
 
@@ -73,21 +109,37 @@ async def collect_boards(ctx, budget: SerperBudget) -> list[tuple]:
 
     roles = cfg.role_keywords()[:4]
     region = cfg.sources.search_region
+    gl = cfg.sources.search_country
     if cfg.sources.ats_boards:
         if not key:
             ctx.say("ats_boards: no SERPER_API_KEY in .env, skipped")
-        for role in roles if key else []:
-            for where in (region, "remote"):
-                for r in await search(f'{BOARD_SITES} "{role}" {where}', key, budget, tbs="qdr:m"):
-                    hit = board_from_posting_url(r["link"])
-                    if hit:
-                        add(*hit, company=company_from_result_title(r["title"]))
+        for q, page in board_queries(cfg) if key else []:
+            for r in await search(q, key, budget, tbs="qdr:m", gl=gl, page=page):
+                hit = board_from_posting_url(r["link"])
+                if hit:
+                    add(*hit, company=company_from_result_title(r["title"]))
+
+    found = {"no site": 0, "no jobs page": 0, "board": 0, "careers page": 0}
 
     async def via_site(company, signal, detail, domain=""):
         domain = domain or await resolve.resolve_domain(company, key, budget, hint=detail)
-        hit = await resolve.find_board(domain) if domain else None
+        hit = await resolve.find_jobs(domain, cfg.sources.careers_pages) if domain else None
+        found["no site" if not domain else "no jobs page" if not hit else
+              "careers page" if hit[0] == "page" else "board"] += 1
+        if domain and pitch_leads is not None and signal != "hiring":
+            pitch_leads.append((company, domain, signal, detail))
         if hit:
             add(*hit, company=company, domain=domain, signal=signal, detail=detail)
+
+    for entry in cfg.sources.watchlist:
+        entry = entry.strip()
+        ats, _, token = entry.partition(":")
+        if token and ats.lower() in ("greenhouse", "lever", "ashby", "workable"):
+            add(ats.lower(), token, company=token.replace("-", " ").title(), signal="hiring",
+                detail="on your watchlist")
+        elif entry:
+            d = domain_of(entry)
+            await via_site(d.split(".")[0].capitalize(), "hiring", "on your watchlist", domain=d)
 
     leads = await news.funding_leads(cfg.sources.model_dump(), cfg.sources.rss_lookback_days)
     if leads:
@@ -100,17 +152,19 @@ async def collect_boards(ctx, budget: SerperBudget) -> list[tuple]:
     if cfg.sources.yc_sites and key:
         q = (f'"backed by Y Combinator" ("{roles[0] if roles else "product manager"}" OR "product intern") '
              f"careers {region} -site:ycombinator.com -site:workatastartup.com -site:linkedin.com")
-        for r in await search(q, key, budget):
+        for r in await search(q, key, budget, gl=gl):
             d = domain_of(r["link"])
             if d and not resolve.blocked(d):
-                await via_site(re.split(r"[|\-–]", r["title"])[0].strip() or d, "yc",
+                await via_site(company_from_site_title(r["title"], d) or d, "yc",
                                "says it is backed by Y Combinator", domain=d)
 
     if cfg.sources.linkedin_posts and key:
         q = (f'site:linkedin.com/posts ("hiring" OR "we\'re hiring") ("raised" OR "funding") '
              f'("{roles[0] if roles else "product manager"}" OR "product intern") {region}')
-        for name in await _companies_from_posts(ctx, await search(q, key, budget, tbs="qdr:m")):
+        for name in await _companies_from_posts(ctx, await search(q, key, budget, tbs="qdr:m", gl=gl)):
             await via_site(name, "linkedin", "LinkedIn post: hiring after a raise")
+    if any(found.values()):
+        ctx.say("company sites: " + ", ".join(f"{v} {k}" for k, v in found.items()))
     return list(boards.values())
 
 
@@ -120,7 +174,9 @@ async def run(ctx, args=None) -> None:
         ctx.say("No target_roles in coldhunt.yaml.")
         return
     budget = SerperBudget(cfg.max_searches_per_run)
-    boards = await collect_boards(ctx, budget)
+    leads: list[tuple] = []
+    boards = await collect_boards(ctx, budget, leads)
+    qualified_domains: set[str] = set()
     ctx.say(f"{len(boards)} job boards to read ({budget.used} searches)")
     qualified = skipped = model_calls = 0
     for ats, token, company, domain, signal, detail in boards[: cfg.max_companies_per_run * 2]:
@@ -140,6 +196,8 @@ async def run(ctx, args=None) -> None:
                     reasons.append(f"model {opinion[0]}: {opinion[1]}")
             ok = not hard_skip and total >= cfg.min_fit_score
             qualified += ok
+            if ok and domain:
+                qualified_domains.add(domain)
             skipped += not ok
             ctx.say(f"{'QUALIFIED' if ok else 'skip':9} {total:>3}  {p.title} @ {p.company} "
                     f"[{p.location or '?'}{', remote' if p.remote else ''}]"
@@ -152,3 +210,5 @@ async def run(ctx, args=None) -> None:
                     fit_reasons=reasons, tier=scoring.tier_for(total, cfg),
                     state=JD_QUALIFIED if ok else SKIPPED)
     ctx.say(f"scrape done: {qualified} qualified, {skipped} skipped, {budget.used} searches, {model_calls} model calls")
+    from coldhunt.agents import pitch
+    await pitch.run(ctx, leads, qualified_domains)

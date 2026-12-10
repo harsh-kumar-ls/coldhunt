@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 import time
 
-from coldhunt import paths, replies, sender
+from coldhunt import paths, replies, sender, telegram
 from coldhunt.agents import contacts, followup, resume, scraper, writer
 from coldhunt.db import now_iso
 
@@ -27,6 +27,7 @@ def running() -> bool:
 async def run_all(ctx, args=None) -> None:
     store = ctx.store
     force = bool(getattr(args, "scrape", False))
+    await telegram.handle_updates(ctx)
     ctx.say("— replies —")
     await replies.sync(ctx, args)
     ctx.say("— follow-ups —")
@@ -43,8 +44,14 @@ async def run_all(ctx, args=None) -> None:
     await resume.run(ctx, args)
     ctx.say("— first emails —")
     await writer.run(ctx, args)
+    n = await telegram.notify_drafts(ctx)
+    if n:
+        ctx.say(f"{n} draft(s) sent to Telegram for approval")
     ctx.say("— sending —")
+    mark = len(ctx.report)
     await sender.drain(ctx, args)
+    await telegram.report_sent(ctx, ctx.report[mark:])
+    await telegram.remind(ctx)
     if not ctx.dry_run:
         await store.set_setting("last_run", now_iso())
 

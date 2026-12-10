@@ -23,9 +23,16 @@ _PAGE_HINTS = ("team", "about", "people", "leadership", "founders", "company", "
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 
+_DEPARTMENT = re.compile(r"\b(office|relations|success|operations|team|department|affairs|partnerships|"
+                         r"growth|marketing|sales|support|finance|legal|policy|strategy|design|research)\b", re.I)
+_NAME_TITLE = re.compile(rf"^{NAME}\s+(.{{3,70}})$")
+
+
 def _person(first: str, last: str, title: str, source: str) -> dict | None:
     if first in _NOT_NAMES or last in _NOT_NAMES:
         return None
+    if TITLE_WORDS.search(f"{first} {last}") or _DEPARTMENT.search(f"{first} {last}"):
+        return None          # "Founder's Office", "People Success": a heading, not a person
     return {"first_name": first, "last_name": last, "title": title.strip(" ,.|-–—")[:80], "source": source}
 
 
@@ -67,6 +74,12 @@ def from_text(html: str) -> list[dict]:
         m = _NAME_RE.match(line)
         if m and i + 1 < len(lines) and len(lines[i + 1]) <= 60 and TITLE_WORDS.search(lines[i + 1]):
             p = _person(m.group(1), m.group(2), lines[i + 1], "site")
+            if p:
+                out.append(p)
+                continue
+        m = _NAME_TITLE.match(line)
+        if m and TITLE_WORDS.search(m.group(3)):
+            p = _person(m.group(1), m.group(2), m.group(3), "site")
             if p:
                 out.append(p)
     for m in _FOUNDED.finditer(" ".join(lines)):

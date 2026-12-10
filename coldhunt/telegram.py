@@ -1,0 +1,236 @@
+"""Telegram: drafts come to your phone with buttons, and coldhunt tells you
+when your Mac has to be awake for a send window.
+
+- ``coldhunt telegram link``: send /start to your bot once; that chat becomes
+  the only one coldhunt listens to or writes to. Every other chat is ignored.
+- Each email waiting for approval arrives as one message with buttons:
+  Approve / Redraft (reject this draft, write a new one) / Skip company
+  (reject it and never email this contact again).
+- When approved emails wait for a send window, you get one message saying when
+  to have the Mac open, and a reminder when the window is close (if coldhunt is
+  running then). After a send, a short report.
+- /status in the chat: the outbox and the next window.
+
+The bot token lives in .env (TELEGRAM_BOT_TOKEN), never in coldhunt.yaml.
+Nothing is sent to Telegram on a dry run.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from coldhunt import lint, sender
+from coldhunt.db import APPROVED, CANCELLED, PENDING_REVIEW
+
+logger = logging.getLogger("coldhunt.telegram")
+API = "https://api.telegram.org/bot{token}/{method}"
+CHAT_KEY, OFFSET_KEY = "tg_chat", "tg_offset"
+MAX_TEXT = 3900
+
+
+def enabled(ctx) -> bool:
+    return bool(ctx.cfg.telegram.enabled and ctx.keys.telegram)
+
+
+async def call(token: str, method: str, timeout: float = 30, **params) -> dict | list | None:
+    try:
+        async with httpx.AsyncClient(timeout=timeout + 10) as c:
+            r = await c.post(API.format(token=token, method=method), json=params)
+        data = r.json()
+    except (httpx.HTTPError, ValueError) as e:
+        logger.warning(f"telegram {method} failed: {type(e).__name__}")
+        return None
+    if not data.get("ok"):
+        logger.warning(f"telegram {method}: {str(data.get('description'))[:120]}")
+        return None
+    return data.get("result")
+
+
+async def chat(ctx) -> str:
+    return str(ctx.cfg.telegram.chat_id or await ctx.store.get_setting(CHAT_KEY, ""))
+
+
+async def send(ctx, text: str, buttons: list[list[dict]] | None = None) -> dict | None:
+    cid = await chat(ctx)
+    if not enabled(ctx) or not cid or ctx.dry_run:
+        return None
+    params = {"chat_id": cid, "text": text[:MAX_TEXT], "disable_web_page_preview": True}
+    if buttons:
+        params["reply_markup"] = {"inline_keyboard": buttons}
+    return await call(ctx.keys.telegram, "sendMessage", **params)
+
+
+# ── drafts ──
+
+def draft_text(item: dict, contact: dict | None, role: dict | None, cfg) -> str:
+    body = lint.without_sign_off(item["body"], cfg.identity.first_name, cfg.writer.signature)
+    who = f"{contact['first_name']} {contact['last_name']}, {contact['title']}" if contact else item["to_email"]
+    head = (f"✉️ Email {item['step']} for approval\n{(role or {}).get('company', '')}: {who}\n"
+            f"To: {item['to_email']}\nSubject: {item['subject']}\n"
+            f"({lint.word_count(body)} words; signature added on send)")
+    flag = f"\n\n⚠️ {item['error']}" if item.get("error") else ""
+    return f"{head}{flag}\n\n{body}"
+
+
+def draft_buttons(outbox_id: str) -> list[list[dict]]:
+    return [[{"text": "✅ Approve", "callback_data": f"ok:{outbox_id}"},
+             {"text": "✍️ Redraft", "callback_data": f"re:{outbox_id}"},
+             {"text": "🚫 Skip company", "callback_data": f"no:{outbox_id}"}]]
+
+
+async def notify_drafts(ctx) -> int:
+    """Each email waiting for approval, sent once."""
+    if not enabled(ctx) or not await chat(ctx):
+        return 0
+    store, sent = ctx.store, 0
+    for item in await store.outbox(PENDING_REVIEW):
+        key = f"tg_draft:{item['id']}:{item['updated_at']}"
+        if await store.get_setting(key):
+            continue
+        contact = await store.get_contact(item["contact_id"])
+        role = await store.get_role(contact["role_id"]) if contact else None
+        if await send(ctx, draft_text(item, contact, role, ctx.cfg), draft_buttons(item["id"])):
+            await store.set_setting(key, "1")
+            sent += 1
+    return sent
+
+
+async def _act(ctx, action: str, outbox_id: str) -> str:
+    store = ctx.store
+    if action == "ok":
+        return "✅ Approved" if await store.approve(outbox_id) else "Already handled"
+    if not await store.reject(outbox_id):
+        return "Already handled"
+    if action == "no":
+        item = await store.one("SELECT contact_id FROM outbox WHERE id = ?", (outbox_id,))
+        if item:
+            await store.transition("contact", item["contact_id"], CANCELLED, agent="you", detail="skipped on Telegram")
+        return "🚫 Skipped this company"
+    return "✍️ Rejected; a new draft comes next run"
+
+
+# ── incoming ──
+
+async def handle_updates(ctx, timeout: int = 0) -> int:
+    """Read button presses and commands from your chat. Returns how many emails were approved."""
+    if not enabled(ctx) or ctx.dry_run:
+        return 0
+    cid, store, token = await chat(ctx), ctx.store, ctx.keys.telegram
+    if not cid:                 # not linked yet: leave /start for `coldhunt telegram link`
+        return 0
+    offset = int(await store.get_setting(OFFSET_KEY, "0") or 0)
+    updates = await call(token, "getUpdates", timeout=timeout, offset=offset,
+                         allowed_updates=["message", "callback_query"]) or []
+    approved = 0
+    for u in updates:
+        await store.set_setting(OFFSET_KEY, str(u["update_id"] + 1))
+        cb, msg = u.get("callback_query"), u.get("message")
+        if cb:
+            from_chat = str(((cb.get("message") or {}).get("chat") or {}).get("id", ""))
+            if not cid or from_chat != cid:
+                continue
+            action, _, oid = str(cb.get("data") or "").partition(":")
+            label = await _act(ctx, action, oid) if action in ("ok", "re", "no") and oid else "Done"
+            approved += label.startswith("✅")
+            await call(token, "answerCallbackQuery", callback_query_id=cb["id"], text=label)
+            m = cb.get("message") or {}
+            await call(token, "editMessageReplyMarkup", chat_id=cid, message_id=m.get("message_id"),
+                       reply_markup={"inline_keyboard": [[{"text": label, "callback_data": "done"}]]})
+        elif msg and str((msg.get("chat") or {}).get("id", "")) == cid:
+            text = (msg.get("text") or "").strip().lower()
+            if text.startswith("/status"):
+                await send(ctx, await status_text(ctx))
+            elif text.startswith("/drafts"):
+                for item in await store.outbox(PENDING_REVIEW):
+                    contact = await store.get_contact(item["contact_id"])
+                    role = await store.get_role(contact["role_id"]) if contact else None
+                    await send(ctx, draft_text(item, contact, role, ctx.cfg), draft_buttons(item["id"]))
+    return approved
+
+
+async def link(ctx, wait_s: int = 180) -> str:
+    """Wait for /start in a chat with the bot and remember that chat."""
+    if not ctx.keys.telegram:
+        return "Put TELEGRAM_BOT_TOKEN in .env first (from @BotFather)."
+    me = await call(ctx.keys.telegram, "getMe") or {}
+    print(f"  Open Telegram, find @{me.get('username', 'your bot')} and send it /start (waiting {wait_s}s)...")
+    offset = int(await ctx.store.get_setting(OFFSET_KEY, "0") or 0)
+    deadline = datetime.now().timestamp() + wait_s
+    while datetime.now().timestamp() < deadline:
+        for u in await call(ctx.keys.telegram, "getUpdates", timeout=25, offset=offset,
+                            allowed_updates=["message"]) or []:
+            offset = u["update_id"] + 1
+            await ctx.store.set_setting(OFFSET_KEY, str(offset))
+            msg = u.get("message") or {}
+            if (msg.get("text") or "").strip().startswith("/start") and (msg.get("chat") or {}).get("type") == "private":
+                cid = str(msg["chat"]["id"])
+                await ctx.store.set_setting(CHAT_KEY, cid)
+                await call(ctx.keys.telegram, "sendMessage", chat_id=cid,
+                           text="✅ coldhunt is linked. Drafts for approval and send-window reminders will come here.")
+                return f"Linked to {msg['chat'].get('first_name', 'your')} chat."
+    return "No /start arrived; run `coldhunt telegram link` again."
+
+
+# ── send windows ──
+
+def next_window(cfg, now: datetime | None = None) -> tuple[datetime, datetime]:
+    """(start, end) of the window you're in, or the next one."""
+    tz = ZoneInfo(cfg.identity.timezone)
+    now = now or datetime.now(tz)
+    w = cfg.sending.window
+    start_t, end_t = (datetime.strptime(x, "%H:%M").time() for x in (w.start, w.end))
+    for d in range(0, 15):
+        day = (now + timedelta(days=d)).date()
+        probe = datetime.combine(day, start_t, tz)
+        if not sender.in_window(cfg, probe):
+            continue
+        start, end = probe, datetime.combine(day, end_t, tz)
+        if end > now:
+            return start, end
+    return now, now
+
+
+async def status_text(ctx) -> str:
+    store = ctx.store
+    pending, approved = await store.outbox(PENDING_REVIEW), await store.outbox(APPROVED)
+    start, end = next_window(ctx.cfg)
+    lines = [f"📬 {len(pending)} waiting for your approval, {len(approved)} approved and waiting to send.",
+             f"🕘 Next send window: {start:%a %d %b %H:%M}-{end:%H:%M} {ctx.cfg.identity.timezone}"]
+    for i in approved[:10]:
+        lines.append(f"  • {i['to_email']}: {i['subject']}")
+    return "\n".join(lines)
+
+
+async def remind(ctx, now: datetime | None = None) -> None:
+    """Tell you when the Mac must be awake: once when emails start waiting for a window, again
+    within ``remind_hours_before`` of it (if coldhunt is running then)."""
+    if not enabled(ctx) or ctx.dry_run or not await chat(ctx):
+        return
+    cfg, store = ctx.cfg, ctx.store
+    now = now or datetime.now(ZoneInfo(cfg.identity.timezone))
+    waiting = await store.outbox(APPROVED)
+    if not waiting or sender.in_window(cfg, now):
+        return
+    start, end = next_window(cfg, now)
+    when = f"{start:%A %d %b}, {start:%H:%M}-{end:%H:%M} IST" if cfg.identity.timezone == "Asia/Kolkata" \
+        else f"{start:%A %d %b}, {start:%H:%M}-{end:%H:%M} {cfg.identity.timezone}"
+    plan_key, soon_key = f"tg_plan:{start.isoformat()}", f"tg_soon:{start.isoformat()}"
+    open_line = (f"💻 Open your Mac and keep coldhunt running on {when}: "
+                 f"{len(waiting)} approved email(s) go out then.\n"
+                 "Run: cd ~/Desktop/coldhunt-home && caffeinate -i ~/Desktop/coldhunt/.venv/bin/coldhunt daemon")
+    if not await store.get_setting(plan_key):
+        if await send(ctx, open_line):
+            await store.set_setting(plan_key, "1")
+    elif start - now <= timedelta(hours=cfg.telegram.remind_hours_before) and not await store.get_setting(soon_key):
+        if await send(ctx, "⏰ Reminder. " + open_line):
+            await store.set_setting(soon_key, "1")
+
+
+async def report_sent(ctx, lines: list[str]) -> None:
+    sent = [ln for ln in lines if ln.startswith("sent email")]
+    if sent:
+        await send(ctx, "🚀 Sent:\n" + "\n".join(f"  • {ln[len('sent '):]}" for ln in sent))

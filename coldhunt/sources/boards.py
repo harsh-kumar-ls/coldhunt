@@ -108,6 +108,9 @@ def _day(v) -> str:
 
 
 async def read_board(ats: str, token: str, company: str = "") -> list[Posting]:
+    if ats == "page":
+        from coldhunt.sources.careers import read_page
+        return await read_page(token, company)
     t = quote(token, safe="")
     out: list[Posting] = []
 
@@ -123,9 +126,8 @@ async def read_board(ats: str, token: str, company: str = "") -> list[Posting]:
 
     if ats == "greenhouse":
         data = await get_json(f"https://boards-api.greenhouse.io/v1/boards/{t}/jobs?content=true")
-        if not company:
-            meta = await get_json(f"https://boards-api.greenhouse.io/v1/boards/{t}")
-            company = _s((meta or {}).get("name")) if isinstance(meta, dict) else ""
+        meta = await get_json(f"https://boards-api.greenhouse.io/v1/boards/{t}")
+        company = (_s(meta.get("name")) if isinstance(meta, dict) else "") or company
         for j in (data or {}).get("jobs", []) if isinstance(data, dict) else []:
             if isinstance(j, dict):
                 loc = (j.get("location") or {}).get("name", "") if isinstance(j.get("location"), dict) else ""
@@ -155,8 +157,8 @@ async def read_board(ats: str, token: str, company: str = "") -> list[Posting]:
                     workplace=_s(j.get("workplaceType")))
     elif ats == "workable":
         data = await get_json(f"https://apply.workable.com/api/v1/widget/accounts/{t}?details=true")
-        if isinstance(data, dict) and not company:
-            company = _s(data.get("name"))
+        if isinstance(data, dict):
+            company = _s(data.get("name")) or company
         for j in (data or {}).get("jobs", []) if isinstance(data, dict) else []:
             if isinstance(j, dict):
                 loc = ", ".join(p for p in (_s(j.get(k)) for k in ("city", "state", "country")) if p)

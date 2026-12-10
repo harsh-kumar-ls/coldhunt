@@ -48,9 +48,9 @@ async def run_all(ctx, args=None) -> None:
     if n:
         ctx.say(f"{n} draft(s) sent to Telegram for approval")
     ctx.say("— sending —")
-    mark = len(ctx.report)
+    since = now_iso()
     await sender.drain(ctx, args)
-    await telegram.report_sent(ctx, ctx.report[mark:])
+    await telegram.report_sent(ctx, since)
     await telegram.remind(ctx)
     if not ctx.dry_run:
         await store.set_setting("last_run", now_iso())

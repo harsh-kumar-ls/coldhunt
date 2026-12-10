@@ -72,6 +72,7 @@ def _listen_until(deadline: float) -> None:
     when you approve something inside a send window. Plain sleep without Telegram."""
     from coldhunt import sender, telegram
     from coldhunt.context import make_ctx
+    from coldhunt.db import now_iso
 
     async def go():
         ctx = await make_ctx()
@@ -81,9 +82,9 @@ def _listen_until(deadline: float) -> None:
             approved = await telegram.handle_updates(ctx, timeout=int(min(ctx.cfg.telegram.poll_seconds,
                                                                         max(1, deadline - time.time()))))
             if approved and sender.in_window(ctx.cfg):
-                mark = len(ctx.report)
+                since = now_iso()
                 await sender.drain(ctx)
-                await telegram.report_sent(ctx, ctx.report[mark:])
+                await telegram.report_sent(ctx, since)
         return True
     try:
         if asyncio.run(go()):
@@ -105,6 +106,8 @@ def cmd_telegram(args) -> int:
         elif a.action == "drafts":
             ctx.say(f"{await telegram.notify_drafts(ctx)} new draft(s) sent")
             ctx.say(f"{await telegram.handle_updates(ctx)} approved from earlier taps")
+        elif a.action == "approved":
+            ctx.say(f"{await telegram.show_approved(ctx)} approved email(s) sent to Telegram in full")
     return _run(fn, args, dry=False)
 
 
@@ -220,7 +223,7 @@ def main(argv=None) -> int:
     s.add_argument("--force", action="store_true")
     s.set_defaults(func=cmd_init)
     s = sub.add_parser("telegram", help="Approve drafts from Telegram: link, test, drafts")
-    s.add_argument("action", choices=["link", "test", "drafts"])
+    s.add_argument("action", choices=["link", "test", "drafts", "approved"])
     s.set_defaults(func=cmd_telegram)
     s = sub.add_parser("connect", help="Sign in to a Gmail inbox (one time)")
     s.add_argument("address")

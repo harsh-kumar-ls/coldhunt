@@ -9,7 +9,9 @@ when your Mac has to be awake for a send window.
 - When approved emails wait for a send window, you get one message saying when
   to have the Mac open, and a reminder when the window is close (if coldhunt is
   running then). After a send, a short report.
-- /status in the chat: the outbox and the next window.
+- Approved emails and every email that goes out are shown in full, exactly
+  as sent, so you never need Gmail to see what went where.
+- /status, /drafts, /approved in the chat.
 
 The bot token lives in .env (TELEGRAM_BOT_TOKEN), never in coldhunt.yaml.
 Nothing is sent to Telegram on a dry run.
@@ -24,7 +26,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from coldhunt import lint, sender
-from coldhunt.db import APPROVED, CANCELLED, PENDING_REVIEW
+from coldhunt.db import APPROVED, CANCELLED, DONE, PENDING_REVIEW
 
 logger = logging.getLogger("coldhunt.telegram")
 API = "https://api.telegram.org/bot{token}/{method}"
@@ -66,14 +68,31 @@ async def send(ctx, text: str, buttons: list[list[dict]] | None = None) -> dict 
 
 # ── drafts ──
 
-def draft_text(item: dict, contact: dict | None, role: dict | None, cfg) -> str:
-    body = lint.without_sign_off(item["body"], cfg.identity.first_name, cfg.writer.signature)
+def full_signed(item: dict, cfg) -> tuple[str, int]:
+    """The whole email exactly as it will go out (sign-off and signature included), and its word count."""
+    bare = lint.without_sign_off(item["body"], cfg.identity.first_name, cfg.writer.signature)
+    return lint.with_sign_off(bare, cfg.identity.first_name, cfg.writer.signature), lint.word_count(bare)
+
+
+def draft_text(item: dict, contact: dict | None, role: dict | None, cfg, title: str = "") -> str:
+    body, words = full_signed(item, cfg)
     who = f"{contact['first_name']} {contact['last_name']}, {contact['title']}" if contact else item["to_email"]
-    head = (f"✉️ Email {item['step']} for approval\n{(role or {}).get('company', '')}: {who}\n"
-            f"To: {item['to_email']}\nSubject: {item['subject']}\n"
-            f"({lint.word_count(body)} words; signature added on send)")
+    title = title or f"✉️ Email {item['step']} for approval"
+    head = (f"{title}\n{(role or {}).get('company', '')}: {who}\n"
+            f"From: {item['inbox']}\nTo: {item['to_email']}\nSubject: {item['subject']}\n({words} words)")
     flag = f"\n\n⚠️ {item['error']}" if item.get("error") else ""
-    return f"{head}{flag}\n\n{body}"
+    return f"{head}{flag}\n━━━━━━━━━━\n{body}"
+
+
+async def _describe(ctx, item: dict, title: str = "") -> str:
+    contact = await ctx.store.get_contact(item["contact_id"])
+    role = await ctx.store.get_role(contact["role_id"]) if contact else None
+    return draft_text(item, contact, role, ctx.cfg, title)
+
+
+def pull_back_button(outbox_id: str) -> list[list[dict]]:
+    return [[{"text": "↩️ Pull back (redraft)", "callback_data": f"re:{outbox_id}"},
+             {"text": "🚫 Skip company", "callback_data": f"no:{outbox_id}"}]]
 
 
 def draft_buttons(outbox_id: str) -> list[list[dict]]:
@@ -91,12 +110,20 @@ async def notify_drafts(ctx) -> int:
         key = f"tg_draft:{item['id']}:{item['updated_at']}"
         if await store.get_setting(key):
             continue
-        contact = await store.get_contact(item["contact_id"])
-        role = await store.get_role(contact["role_id"]) if contact else None
-        if await send(ctx, draft_text(item, contact, role, ctx.cfg), draft_buttons(item["id"])):
+        if await send(ctx, await _describe(ctx, item), draft_buttons(item["id"])):
             await store.set_setting(key, "1")
             sent += 1
     return sent
+
+
+async def show_approved(ctx) -> int:
+    """Every approved email in full, with a button to pull it back before it goes."""
+    n = 0
+    for item in await ctx.store.outbox(APPROVED):
+        if await send(ctx, await _describe(ctx, item, "✅ Approved, goes out in the next send window"),
+                      pull_back_button(item["id"])):
+            n += 1
+    return n
 
 
 async def _act(ctx, action: str, outbox_id: str) -> str:
@@ -146,9 +173,10 @@ async def handle_updates(ctx, timeout: int = 0) -> int:
                 await send(ctx, await status_text(ctx))
             elif text.startswith("/drafts"):
                 for item in await store.outbox(PENDING_REVIEW):
-                    contact = await store.get_contact(item["contact_id"])
-                    role = await store.get_role(contact["role_id"]) if contact else None
-                    await send(ctx, draft_text(item, contact, role, ctx.cfg), draft_buttons(item["id"]))
+                    await send(ctx, await _describe(ctx, item), draft_buttons(item["id"]))
+            elif text.startswith("/approved"):
+                if not await show_approved(ctx):
+                    await send(ctx, "Nothing approved is waiting.")
     return approved
 
 
@@ -230,7 +258,10 @@ async def remind(ctx, now: datetime | None = None) -> None:
             await store.set_setting(soon_key, "1")
 
 
-async def report_sent(ctx, lines: list[str]) -> None:
-    sent = [ln for ln in lines if ln.startswith("sent email")]
-    if sent:
-        await send(ctx, "🚀 Sent:\n" + "\n".join(f"  • {ln[len('sent '):]}" for ln in sent))
+async def report_sent(ctx, since: str) -> int:
+    """Each email sent since ``since``, in full, so you can read what went out without Gmail."""
+    rows = await ctx.store.rows("SELECT * FROM outbox WHERE status = ? AND sent_at >= ? ORDER BY sent_at",
+                                (DONE, since))
+    for item in rows:
+        await send(ctx, await _describe(ctx, item, f"🚀 Sent at {item['sent_at'][11:16]} UTC"))
+    return len(rows)

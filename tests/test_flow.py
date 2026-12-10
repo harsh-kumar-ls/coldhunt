@@ -276,6 +276,7 @@ async def test_telegram_drafts_and_buttons(ctx, monkeypatch):
     assert await telegram.notify_drafts(ctx) == 0                  # each draft once
     msg = tg.sent()[0]
     assert msg["chat_id"] == "42" and "Acme" in msg["text"] and "apm role at acme" in msg["text"]
+    assert "open to a 15 min chat" in msg["text"] and msg["text"].rstrip().endswith("Alex")   # the whole email
     item = (await ctx.store.outbox("pending_review"))[0]
     tg.updates = [tap(1, 999, f"ok:{item['id']}")]                 # a stranger's tap does nothing
     assert await telegram.handle_updates(ctx) == 0
@@ -284,6 +285,11 @@ async def test_telegram_drafts_and_buttons(ctx, monkeypatch):
     assert await telegram.handle_updates(ctx) == 1
     assert (await ctx.store.outbox("approved"))[0]["id"] == item["id"]
     assert await ctx.store.get_setting(telegram.OFFSET_KEY) == "3"
+    from coldhunt.db import now_iso
+    since = now_iso()
+    await sender.drain(ctx)
+    assert await telegram.report_sent(ctx, since) == 1
+    assert tg.sent()[-1]["text"].startswith("🚀 Sent") and "open to a 15 min chat" in tg.sent()[-1]["text"]
 
 
 async def test_telegram_skip_cancels_contact(ctx, monkeypatch):

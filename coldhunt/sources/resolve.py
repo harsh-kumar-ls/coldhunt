@@ -25,6 +25,8 @@ NOT_A_COMPANY = (
     "shine.com", "timesjobs.com", "apna.co", "unstop.com", "simplyhired.com", "ziprecruiter.com",
     "builtin.com", "remoteok.com", "weworkremotely.com", "remotive.com", "jobgether.com", "himalayas.app",
     "otta.com", "welcometothejungle.com", "startup.jobs", "workingnomads.com", "jooble.org", "talent.com",
+    "jobsora.com", "careerjet.co.in", "careerjet.com", "adzuna.in", "jora.com", "freshersworld.com",
+    "monster.com", "foundit.com", "hiringcafe.com", "glassdoor.co.uk",
 )
 
 

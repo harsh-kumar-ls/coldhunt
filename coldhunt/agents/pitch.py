@@ -37,8 +37,8 @@ async def assess(ctx, company: str, blurb: str, detail: str) -> dict | None:
         "Score 0-100 how sensible that pitch is. High: the company builds a software product, app, "
         "platform or AI product that real users touch, so a product intern could do real work (discovery, "
         "specs, data, user research). Low (under 30): pharma or chemicals manufacturing, hardware with no "
-        "software product, hospitality or retail operations, services firms, funds and investors, or too "
-        "little information to tell. Use ONLY the facts below; invent nothing.\n\n"
+        "software product, hospitality or retail operations, services firms, funds and investors, job boards "
+        "or aggregators that mostly list other companies' vacancies, or too little information to tell. Use ONLY the facts below; invent nothing.\n\n"
         + fence(f"Company: {company}\nTheir site says: {blurb}\nNews: {detail}", "facts about the company")
         + '\n\nJSON: {"score": 0-100, "builds": "what they build, one short line, from the facts only", '
           '"intern_work": ["2-3 short items of product work an intern could help with"], '

@@ -1,4 +1,5 @@
-"""Funding news from RSS: TechCrunch (venture), Inc42 and Entrackr.
+"""Funding news from RSS (TechCrunch venture, Inc42, Entrackr, Indian Startup News) and,
+when a Serper key is set, Google News searches for recent seed / Series A rounds.
 
 Each headline that announces one company's raise becomes a lead: the company
 name, the headline, the article link and the date. Round-ups ("Indian startups
@@ -19,6 +20,7 @@ FEEDS = {
     "techcrunch_rss": "https://techcrunch.com/category/venture/feed/",
     "inc42_rss": "https://inc42.com/buzz/feed/",
     "entrackr_rss": "https://entrackr.com/rss",
+    "indianstartupnews_rss": "https://indianstartupnews.com/rss",
 }
 
 _FUNDING = re.compile(
@@ -45,14 +47,19 @@ class FundingLead:
 
 def company_from_headline(title: str) -> str | None:
     title = re.sub(r"\s+", " ", title or "").strip()
+    title = re.sub(r"^\[[^\]]{1,20}\]\s*", "", title)            # "[Update] ..."
     if not _FUNDING.search(title) or _ROUNDUP.search(title):
         return None
+    if re.search(r"\bIPO\b|\banchor investors\b|\blisting\b", title, re.I):
+        return None          # a listed company, not a startup to pitch
     if re.search(r"\b(fund|fund i+|maiden fund|corpus)\b", title, re.I):
         return None          # a VC raising its own fund, not a startup
     m = _SPLIT.match(title)
     if not m:
         return None
     name = _LEADING.sub("", m.group(1)).strip(" '\"‘’“”:,")
+    # "IIT Delhi-incubated Acme" / "Mumbai brothers-founded Acme" / "Ex-Flipkart execs' Acme" → "Acme"
+    name = re.sub(r"^.*?\b[\w.]+-(?:incubated|founded|led|owned|backed|based|focused|born)\s+", "", name, flags=re.I)
     # "Acme to" / "Acme set to" (raises, future tense): the company is before it.
     name = re.sub(r"\s+(?:is\s+)?(?:set\s+to|in\s+talks\s+to|plans\s+to|to)$", "", name, flags=re.I)
     # "Founder Name's Acme" → "Acme"
@@ -90,6 +97,17 @@ def parse_feed(xml_text: str, source: str, lookback_days: int) -> list[FundingLe
         if name and link:
             out.append(FundingLead(company=name, headline=title, url=link,
                                    published=dt.date().isoformat() if dt else "", source=source))
+    return out
+
+
+def leads_from_news(results: list[dict], source: str) -> list[FundingLead]:
+    """Serper news results → leads (the search already limits them to recent ones)."""
+    out = []
+    for r in results:
+        name = company_from_headline(r.get("title", ""))
+        if name:
+            out.append(FundingLead(company=name, headline=r["title"], url=r["link"],
+                                   published=r.get("date", ""), source=source))
     return out
 
 

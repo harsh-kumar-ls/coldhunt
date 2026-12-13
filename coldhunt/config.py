@@ -97,7 +97,15 @@ class Sources(BaseModel):
     techcrunch_rss: bool = True
     inc42_rss: bool = True
     entrackr_rss: bool = True
+    indianstartupnews_rss: bool = True
     linkedin_posts: bool = True
+    # Google News (through Serper) for recent rounds; each query x page is one search. "{region}" is filled in.
+    news_search: bool = True
+    # Aimed at software companies: generic "startup raises" finds mostly hardware, food and D2C brands.
+    news_queries: list[str] = Field(default_factory=lambda: [
+        "AI startup raises seed {region}", 'SaaS startup raises "Series A" OR seed {region}',
+        'fintech OR consumer app startup raises seed OR "pre-Series A" {region}'])
+    news_pages: int = Field(default=2, ge=1, le=3)
     rss_lookback_days: int = 45
     search_region: str = "India"
     # Job-board searches: one query for all target roles in these places (e.g. your cities), plus one

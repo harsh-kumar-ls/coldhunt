@@ -21,6 +21,7 @@ from coldhunt.net import domain_of
 from coldhunt.sources import news, resolve
 from coldhunt.sources.boards import Posting, board_from_posting_url, read_board
 from coldhunt.sources.serper import SerperBudget, search
+from coldhunt.sources.serper import news as serper_news
 from coldhunt.untrusted import fence
 
 BOARD_SITES = ("(site:jobs.lever.co OR site:boards.greenhouse.io OR site:job-boards.greenhouse.io "
@@ -142,12 +143,30 @@ async def collect_boards(ctx, budget: SerperBudget, pitch_leads: list | None = N
             await via_site(d.split(".")[0].capitalize(), "hiring", "on your watchlist", domain=d)
 
     leads = await news.funding_leads(cfg.sources.model_dump(), cfg.sources.rss_lookback_days)
+    if cfg.sources.news_search and key:
+        for q in cfg.sources.news_queries:
+            for page in range(1, cfg.sources.news_pages + 1):
+                leads += news.leads_from_news(
+                    await serper_news(q.format(region=region), key, budget, gl=gl, page=page), "news_search")
+    seen_names, fresh = set(), []
+    for lead in leads:
+        k = re.sub(r"[^a-z0-9]", "", lead.company.lower())
+        if not k or k in seen_names:
+            continue
+        seen_names.add(k)
+        # Already handled on an earlier run (a role, a pitch, a skip, no site): don't spend a search on it again.
+        if await ctx.store.one("SELECT 1 AS x FROM roles WHERE lower(company) = ?", (lead.company.lower(),)) \
+                or await ctx.store.one("SELECT 1 AS x FROM settings WHERE key = ?", (f"lead_seen:{k}",)):
+            continue
+        fresh.append((k, lead))
     if leads:
-        ctx.say(f"funding news: {len(leads)} companies in the last {cfg.sources.rss_lookback_days} days")
-    for lead in leads[: cfg.max_companies_per_run]:
+        ctx.say(f"funding news: {len(seen_names)} companies, {len(fresh)} not seen before")
+    for k, lead in fresh[: cfg.max_companies_per_run]:
         if len(boards) >= cfg.max_companies_per_run * 2:
             break
         await via_site(lead.company, "funding", f"{lead.headline} ({lead.published}) {lead.url}")
+        if not ctx.dry_run:
+            await ctx.store.set_setting(f"lead_seen:{k}", lead.published or "seen")
 
     if cfg.sources.yc_sites and key:
         q = (f'"backed by Y Combinator" ("{roles[0] if roles else "product manager"}" OR "product intern") '

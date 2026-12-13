@@ -280,7 +280,19 @@ def test_collect_boards_fills_pitch_leads(monkeypatch):
     from coldhunt.sources.serper import SerperBudget
 
     async def fake_leads(*a, **k):
-        return [news.FundingLead("Acme", "Acme raises $5M", "https://inc42.com/x", "2026-12-01", "inc42_rss")]
+        return [news.FundingLead("Acme", "Acme raises $5M", "https://inc42.com/x", "2026-12-01", "inc42_rss"),
+                news.FundingLead("Oldco", "Oldco raises $9M", "https://inc42.com/y", "2026-11-20", "inc42_rss"),
+                news.FundingLead("ACME", "ACME bags $5M", "https://entrackr.com/z", "2026-12-01", "entrackr_rss")]
+
+    class Store:                 # Oldco was handled on an earlier run
+        def __init__(self):
+            self.settings = {}
+
+        async def one(self, sql, args):
+            return {"x": 1} if args == ("oldco",) or args[0] in self.settings else None
+
+        async def set_setting(self, key, value):
+            self.settings[key] = value
 
     async def fake_domain(*a, **k):
         return "acme.in"
@@ -291,10 +303,14 @@ def test_collect_boards_fills_pitch_leads(monkeypatch):
     monkeypatch.setattr(scraper.resolve, "resolve_domain", fake_domain)
     monkeypatch.setattr(scraper.resolve, "find_jobs", no_jobs)
     c = cfg(sources={"ats_boards": False, "yc_sites": False, "linkedin_posts": False})
-    ctx = SimpleNamespace(cfg=c, keys=SimpleNamespace(serper=""), say=lambda *_: None)
+    ctx = SimpleNamespace(cfg=c, keys=SimpleNamespace(serper=""), say=lambda *_: None, store=Store(),
+                          dry_run=False)
     out: list = []
-    asyncio.run(scraper.collect_boards(ctx, SerperBudget(5), out))
+    asyncio.run(scraper.collect_boards(ctx, SerperBudget(5), out))   # Oldco skipped, ACME a duplicate
     assert out == [("Acme", "acme.in", "funding", "Acme raises $5M (2026-12-01) https://inc42.com/x")]
+    out.clear()
+    asyncio.run(scraper.collect_boards(ctx, SerperBudget(5), out))   # Acme now remembered
+    assert out == []
 
 
 def test_company_from_site_title():
@@ -313,3 +329,17 @@ def test_unwrap_claude_json():
     text, denied = unwrap_json_output(raw)
     assert text.endswith('{"status": "ok"}') and denied == ["Edit(/x/cv/main_ch_a.tex)"]
     assert unwrap_json_output("plain text") == ("plain text", [])
+
+
+def test_headline_names_from_more_outlets():
+    assert company_from_headline("IIT Delhi-incubated GroKalp raises Rs 5 Cr in seed round") == "GroKalp"
+    assert company_from_headline("Mumbai brothers-founded AgentPhone raises $2 Mn") == "AgentPhone"
+    assert company_from_headline("[Update] InCred raises Rs 1,200 Cr from anchor investors ahead of IPO") is None
+    assert company_from_headline("Humyn Labs raises $3 Mn in Series A led by Accel - Inc42") == "Humyn Labs"
+
+
+def test_news_search_results_become_leads():
+    from coldhunt.sources.news import leads_from_news
+    out = leads_from_news([{"title": "Vegapay raises $5 Mn Series A", "link": "https://x/1", "date": "2 days ago"},
+                           {"title": "Indian startups raised $200 Mn this week", "link": "https://x/2"}], "news_search")
+    assert [(l.company, l.published) for l in out] == [("Vegapay", "2 days ago")]

@@ -38,6 +38,7 @@ availability:
   graduation: ""                    # YYYY-MM-DD; before it, the two rules below apply
   internships_remote_only: true     # skip on-site/hybrid internships
   fulltime_requires_late_start: true   # full-time only if the JD takes your graduating batch
+  internships_only: false           # true: skip every full-time role
 
 sources:
   ats_boards: true
@@ -45,8 +46,13 @@ sources:
   techcrunch_rss: true
   inc42_rss: true
   entrackr_rss: true
+  indianstartupnews_rss: true
   linkedin_posts: true
+  news_search: true                 # Google News through Serper: recent seed / Series A rounds
+  careers_pages: true               # read companies' own careers pages too
   search_region: "India"
+  # search_country: "in"            # Google results as seen from this country
+  # watchlist: ["lever:acme", "acme.com"]   # checked every run, no search needed
 
 contacts:
   max_per_company: 2
@@ -84,6 +90,14 @@ followup:
 
 # Approve drafts from Telegram, and get told when the Mac must be awake for a send
 # window. Put TELEGRAM_BOT_TOKEN in .env, then `coldhunt telegram link`.
+# Open pitches: a funded startup with nothing posted is scored on whether an intern could do
+# real product work there; good ones get a pitch email (still behind your approval).
+pitch:
+  enabled: false
+  title: "Product Intern"
+  min_fit: 60
+  max_per_run: 5
+
 telegram:
   enabled: true
   remind_hours_before: 12

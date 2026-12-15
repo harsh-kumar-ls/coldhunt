@@ -195,6 +195,18 @@ class Telegram(BaseModel):
     poll_seconds: int = Field(default=25, ge=5, le=50)
 
 
+class MailWatch(BaseModel):
+    # Reads your inboxes (read-only) and sends interview invites, meetings, assessments and offers
+    # to Telegram as they arrive, plus a short daily digest of what is coming up.
+    enabled: bool = True
+    inboxes: list[str] = Field(default_factory=list)  # empty: every inbox under `inboxes`
+    every_minutes: int = Field(default=30, ge=5, le=1440)
+    first_run_days: int = Field(default=3, ge=1, le=30)  # how far back the very first check looks
+    digest_hour: int = Field(default=9, ge=-1, le=23)    # local hour for the daily digest; -1 turns it off
+    use_llm: bool = True                                # false: rules only
+    tracker_csv: str = ""                               # optional job tracker CSV (company, role, status, date)
+
+
 class Followup(BaseModel):
     fu1_day: int = 3
     fu2_day: int = 7
@@ -237,6 +249,7 @@ class Config(BaseModel):
     followup: Followup = Followup()
     pitch: Pitch = Pitch()
     telegram: Telegram = Telegram()
+    mailwatch: MailWatch = MailWatch()
 
     def role_keywords(self) -> list[str]:
         out: list[str] = []

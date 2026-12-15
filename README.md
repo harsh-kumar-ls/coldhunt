@@ -47,6 +47,30 @@ bot `/start`; that chat is the only one coldhunt listens to.
 `coldhunt daemon` answers taps within seconds between runs, and sends at once
 if you approve inside an open send window.
 
+## Mail watch
+
+Interview invites, scheduled calls, assessments and offers land in email, often
+from an inbox you never send from. `coldhunt mailwatch` reads every inbox under
+`mailwatch.inboxes` (read-only) and posts each one to Telegram: what it is, the
+company and role, when (and how long until), the meeting or test link, and what
+you have to do. Each day at `digest_hour` it also lists what's coming up that week.
+
+- The daemon runs it every `every_minutes` (30 by default), so a same-day
+  invite isn't caught too late.
+- Gmail search narrows the mail to hiring words. The model sorts it into
+  interview, meeting, assessment, offer or none, so job alerts, newsletters and
+  "we received your application" emails stay quiet. Without a model it uses the
+  rules alone.
+- Email is untrusted. It reaches the model fenced as data and with no tools.
+  Only links to known meeting and test sites (Meet, Zoom, Teams, Calendly,
+  HackerRank...) are shown, so a phishing link never becomes a tap.
+- Set `tracker_csv` to your job tracker and each alert says which of your
+  applications it is about.
+- To watch an inbox you never send from, connect it read-only:
+  `coldhunt connect you@gmail.com --read-only`.
+- Try `coldhunt mailwatch --dry-run --days 3` first; it shows what would alert
+  and sends nothing.
+
 ## Guardrails
 
 - **You approve every first email** (`sending.require_approval: true`), in the

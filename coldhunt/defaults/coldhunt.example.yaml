@@ -101,3 +101,12 @@ pitch:
 telegram:
   enabled: true
   remind_hours_before: 12
+
+# Interview invites, meetings, assessments and offers from your inboxes go to Telegram.
+# Watch an inbox you never send from with `coldhunt connect you@gmail.com --read-only`.
+mailwatch:
+  enabled: true
+  inboxes: []              # empty: every inbox above
+  every_minutes: 30
+  digest_hour: 9           # daily "coming up" list; -1 turns it off
+  tracker_csv: ""          # optional: your job tracker CSV (company, role, status, date)

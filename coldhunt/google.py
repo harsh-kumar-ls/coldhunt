@@ -86,9 +86,10 @@ def is_connected(address: str) -> bool:
 
 # ── sign-in ──
 
-def sign_in(address: str, keys, *, drive: bool) -> bool:
+def sign_in(address: str, keys, *, drive: bool, read_only: bool = False) -> bool:
     """Open the browser for Google's consent screen and store the refresh token.
-    The account you pick must be ``address``."""
+    The account you pick must be ``address``. ``read_only``: only gmail.readonly,
+    for an inbox coldhunt watches but never sends from."""
     import http.server
     import secrets
     import threading
@@ -99,7 +100,8 @@ def sign_in(address: str, keys, *, drive: bool) -> bool:
         print("  Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in .env (a Google Cloud OAuth client\n"
               "  of type Desktop app, with the Gmail API and Google Drive API enabled).")
         return False
-    scopes = [SCOPE_SEND, SCOPE_READ, "email"] + ([SCOPE_DRIVE] if drive else [])
+    scopes = [SCOPE_READ, "email"] if read_only else \
+        [SCOPE_SEND, SCOPE_READ, "email"] + ([SCOPE_DRIVE] if drive else [])
     state = secrets.token_urlsafe(16)
     redirect = f"http://localhost:{LOOPBACK_PORT}"
     url = AUTH_URL + "?" + urllib.parse.urlencode({
@@ -149,7 +151,7 @@ def sign_in(address: str, keys, *, drive: bool) -> bool:
         return False
     save_token(address, {"refresh_token": data["refresh_token"], "scope": data.get("scope", ""),
                          "obtained_at": int(time.time())})
-    print(f"  ✓ {address} connected" + (" (with Drive)" if drive else ""))
+    print(f"  ✓ {address} connected" + (" (read-only)" if read_only else " (with Drive)" if drive else ""))
     return True
 
 

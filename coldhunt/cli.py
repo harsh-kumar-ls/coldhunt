@@ -22,6 +22,7 @@ AGENTS = {
     "followup": ("coldhunt.agents.followup", "run", "Agent 5: day 3/7 follow-ups and the day 10 pivot"),
     "replies": ("coldhunt.replies", "sync", "Read replies: stop on answers, pause on out-of-office"),
     "send": ("coldhunt.sender", "drain", "Send approved emails that pass every check"),
+    "mailwatch": ("coldhunt.mailwatch", "run", "Watch your inboxes: interview invites and meetings to Telegram"),
 }
 
 
@@ -137,7 +138,7 @@ def cmd_init(args) -> int:
 def cmd_connect(args) -> int:
     from coldhunt import google
     from coldhunt.config import load_keys
-    return 0 if google.sign_in(args.address, load_keys(), drive=args.drive) else 1
+    return 0 if google.sign_in(args.address, load_keys(), drive=args.drive, read_only=args.read_only) else 1
 
 
 def cmd_outbox(args) -> int:
@@ -228,6 +229,7 @@ def main(argv=None) -> int:
     s = sub.add_parser("connect", help="Sign in to a Gmail inbox (one time)")
     s.add_argument("address")
     s.add_argument("--drive", action="store_true", help="also allow the resume folder on Drive")
+    s.add_argument("--read-only", action="store_true", help="only read mail (an inbox you watch, never send from)")
     s.set_defaults(func=cmd_connect)
     for name, (_, _, help_text) in AGENTS.items():
         s = sub.add_parser(name, help=help_text)
@@ -236,6 +238,8 @@ def main(argv=None) -> int:
             s.add_argument("--retry", action="store_true", help="also retry roles that found no contact before")
         if name == "resume":
             s.add_argument("--retry", action="store_true", help="re-check or re-tailor NEEDS_REVIEW resumes")
+        if name == "mailwatch":
+            s.add_argument("--days", type=int, help="look back this many days instead of since the last check")
         s.set_defaults(func=cmd_agent)
     s = sub.add_parser("run", help="Everything, in order")
     s.add_argument("--dry-run", action="store_true")

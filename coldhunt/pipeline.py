@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 import time
 
-from coldhunt import paths, replies, sender, telegram
+from coldhunt import mailwatch, paths, replies, sender, telegram
 from coldhunt.agents import contacts, followup, resume, scraper, writer
 from coldhunt.db import now_iso
 
@@ -30,6 +30,7 @@ async def run_all(ctx, args=None) -> None:
     await telegram.handle_updates(ctx)
     ctx.say("— replies —")
     await replies.sync(ctx, args)
+    await mailwatch.run(ctx, args)
     ctx.say("— follow-ups —")
     await followup.run(ctx, args)
     last = float(await store.get_setting("last_scrape", "0") or 0)
